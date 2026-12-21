@@ -1,0 +1,975 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  createKolCollab,
+  deleteKolCollab,
+  fetchKolCollabs,
+  fetchPersonnel,
+  fetchProducts,
+  fetchStores,
+  updateKolCollab,
+} from '../services/dataService';
+import { CollabType, KolCollab, KolStatus, Personnel, Product, Store } from '../types';
+import { exportToExcel } from '../utils/excelUtils';
+import { formatCurrency, matchNames } from '../utils/formatUtils';
+import { Lang, pick, useLang } from '../utils/i18n';
+import { getCurrentUserName, isAdmin } from '../utils/permissionUtils';
+
+/* ------------------------------------------------------------------ */
+
+const STATUSES: { key: KolStatus; vi: string; zh: string; dot: string }[] = [
+  { key: 'contacted', vi: 'Đã liên hệ', zh: '已联系', dot: 'bg-slate-400' },
+  { key: 'sample_sent', vi: 'Đã gửi mẫu', zh: '已寄样', dot: 'bg-[#9cc0f5]' },
+  { key: 'video_posted', vi: 'Đã lên video', zh: '已发布视频', dot: 'bg-[#1d6ae5]' },
+  { key: 'has_orders', vi: 'Đã ra đơn', zh: '已出单', dot: 'bg-emerald-600' },
+  { key: 'rejected', vi: 'Đã từ chối', zh: '已拒绝', dot: 'bg-rose-500' },
+];
+const COLLAB_TYPES: { key: CollabType; vi: string; zh: string }[] = [
+  { key: 'video', vi: 'Video', zh: '视频' },
+  { key: 'live', vi: 'Live', zh: '直播' },
+  { key: 'video_live', vi: 'Video + Live', zh: '视频 + 直播' },
+];
+const CONTACT_METHODS = [
+  { vi: 'TikTok', zh: 'TikTok' },
+  { vi: 'Zalo', zh: 'Zalo' },
+  { vi: 'Điện thoại', zh: '电话' },
+  { vi: 'Email', zh: '邮箱' },
+  { vi: 'Facebook', zh: 'Facebook' },
+  { vi: 'Khác', zh: '其他' },
+];
+
+const statusLabel = (k: KolStatus | undefined, lang: Lang) => {
+  const s = STATUSES.find(x => x.key === k);
+  return s ? pick(lang, s.vi, s.zh) : '—';
+};
+const collabLabel = (k: CollabType | undefined, lang: Lang) => {
+  const c = COLLAB_TYPES.find(x => x.key === k);
+  return c ? pick(lang, c.vi, c.zh) : '—';
+};
+
+const ymd = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const fmtDay = (s?: string) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)}` : '—');
+const num = (v: unknown) => Number(v) || 0;
+
+type Period = 'all' | 'today' | '7d' | 'month';
+
+// --- Duplicate check: KOC/KOL ID + store + product ---
+// red   = same ID, same store and same product as an earlier entry → not counted (the first entry keeps the credit)
+// green = same ID with the same store OR the same product (the third differs) → counted, flagged
+export type DupLevel = 'red' | 'green';
+export interface DupInfo {
+  level: DupLevel;
+  first?: KolCollab; // red: the earlier entry that keeps the credit
+  reason?: 'store' | 'product' | 'both';
+}
+const norm = (v?: string) =>
+  (v || '').toString().trim().toLowerCase().replace(/^@/, '').replace(/\s+/g, ' ');
+const byEntryOrder = (a: KolCollab, b: KolCollab) =>
+  (a.createdAt || '').localeCompare(b.createdAt || '') || (a.id || '').localeCompare(b.id || '');
+
+export const computeDuplicates = (all: KolCollab[]): Map<string, DupInfo> => {
+  const info = new Map<string, DupInfo>();
+  const sorted = [...all].sort(byEntryOrder);
+  const firstOf3 = new Map<string, KolCollab>();
+  sorted.forEach(r => {
+    const id = norm(r.creatorId);
+    const st = r.storeId || '';
+    const pr = norm(r.productName);
+    if (!id || !st || !pr || !r.id) return;
+    const k = `${id}|${st}|${pr}`;
+    const first = firstOf3.get(k);
+    if (first) info.set(r.id, { level: 'red', first });
+    else firstOf3.set(k, r);
+  });
+  // Green among the entries that are counted
+  const productsByIdStore = new Map<string, Set<string>>();
+  const storesByIdProduct = new Map<string, Set<string>>();
+  const counted = sorted.filter(r => r.id && info.get(r.id)?.level !== 'red');
+  counted.forEach(r => {
+    const id = norm(r.creatorId);
+    if (!id) return;
+    if (r.storeId) {
+      const k = `${id}|${r.storeId}`;
+      if (!productsByIdStore.has(k)) productsByIdStore.set(k, new Set());
+      productsByIdStore.get(k)!.add(norm(r.productName));
+    }
+    if (norm(r.productName)) {
+      const k = `${id}|${norm(r.productName)}`;
+      if (!storesByIdProduct.has(k)) storesByIdProduct.set(k, new Set());
+      storesByIdProduct.get(k)!.add(r.storeId || '');
+    }
+  });
+  counted.forEach(r => {
+    const id = norm(r.creatorId);
+    if (!id || !r.id) return;
+    const sameStore = !!r.storeId && (productsByIdStore.get(`${id}|${r.storeId}`)?.size || 0) > 1;
+    const sameProduct = !!norm(r.productName) && (storesByIdProduct.get(`${id}|${norm(r.productName)}`)?.size || 0) > 1;
+    if (sameStore || sameProduct)
+      info.set(r.id, { level: 'green', reason: sameStore && sameProduct ? 'both' : sameStore ? 'store' : 'product' });
+  });
+  return info;
+};
+
+const REPORTER_KEY = 'bdReporterName';
+
+const emptyForm = (staff: string): Omit<KolCollab, 'id'> => ({
+  staffName: staff,
+  creatorId: '',
+  creatorName: '',
+  creatorType: 'KOC',
+  contactMethod: 'TikTok',
+  contactInfo: '',
+  storeId: '',
+  productName: '',
+  status: 'contacted',
+  needsNegotiation: false,
+  price: 0,
+  commissionRate: 0,
+  creatorRequests: '',
+  collabType: 'video',
+  contentLink: '',
+  orders: 0,
+  gmv: 0,
+  nextAction: '',
+  nextActionDate: '',
+  notes: '',
+});
+
+/* ------------------------------------------------------------------ */
+
+export const BDKol: React.FC = () => {
+  const lang = useLang();
+  const T = (vi: string, zh: string) => pick(lang, vi, zh);
+  const admin = isAdmin();
+  const me = getCurrentUserName() || '';
+
+  const [allItems, setAllItems] = useState<KolCollab[]>([]);
+  // Who is filling in the report (must be chosen before adding). Remembered in this browser.
+  const [reporter, setReporterState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(REPORTER_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const setReporter = (name: string) => {
+    setReporterState(name);
+    try {
+      localStorage.setItem(REPORTER_KEY, name);
+    } catch {
+      /* ignore */
+    }
+  };
+  const [stores, setStores] = useState<Store[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [personnel, setPersonnel] = useState<Personnel[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const [period, setPeriod] = useState<Period>('all');
+  const [staffFilter, setStaffFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | KolStatus | 'negotiate' | 'dup'>('all');
+  const [storeFilter, setStoreFilter] = useState('all');
+  const [search, setSearch] = useState('');
+
+  const [form, setForm] = useState<Omit<KolCollab, 'id'> | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [k, st, pr, pe] = await Promise.all([
+        fetchKolCollabs(),
+        fetchStores().catch(() => [] as Store[]),
+        fetchProducts().catch(() => [] as Product[]),
+        fetchPersonnel().catch(() => [] as Personnel[]),
+      ]);
+      // Admin sees the whole team; a BD staff member sees the creators they handle.
+      setAllItems(k);
+      setStores(st.filter(s => s.id !== 'all'));
+      setProducts(pr);
+      setPersonnel(pe);
+    } catch (e: any) {
+      setError(e?.message || 'Error');
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => {
+    load();
+  }, []);
+
+  // Duplicates are checked against everyone's entries, then each person sees their own (admin sees all).
+  const dup = useMemo(() => computeDuplicates(allItems), [allItems]);
+  const isRed = (i: KolCollab) => !!i.id && dup.get(i.id)?.level === 'red';
+  const items = useMemo(
+    () => (admin ? allItems : allItems.filter(x => matchNames(x.staffName, reporter || me))),
+    [allItems, admin, reporter, me]
+  );
+
+  const storeName = (id?: string) => stores.find(s => s.id === id)?.name || '—';
+  const today = ymd(new Date());
+
+  const staffOptions = useMemo(() => {
+    const names = new Set<string>();
+    personnel.forEach(p => p.fullName && names.add(p.fullName.trim()));
+    items.forEach(i => i.staffName && names.add(i.staffName.trim()));
+    if (me) names.add(me);
+    return [...names].sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [personnel, items, me]);
+
+  const reporterOptions = useMemo(() => {
+    const bd = personnel
+      .filter(p => /\bBD\b|KOL|KOC/i.test(`${p.department || ''} ${p.position || ''}`))
+      .map(p => p.fullName.trim())
+      .filter(Boolean);
+    return bd.length ? [...new Set(bd)].sort((a, b) => a.localeCompare(b, 'vi')) : staffOptions;
+  }, [personnel, staffOptions]);
+
+  const inPeriod = (i: KolCollab) => {
+    if (period === 'all') return true;
+    const d = (i.updatedAt || i.createdAt || '').slice(0, 10);
+    if (!d) return false;
+    if (period === 'today') return d === today;
+    if (period === '7d') {
+      const from = new Date();
+      from.setDate(from.getDate() - 6);
+      return d >= ymd(from);
+    }
+    return d.slice(0, 7) === today.slice(0, 7);
+  };
+
+  const scoped = useMemo(
+    () =>
+      items.filter(
+        i =>
+          inPeriod(i) &&
+          (staffFilter === 'all' || matchNames(i.staffName, staffFilter)) &&
+          (storeFilter === 'all' || i.storeId === storeFilter)
+      ),
+    [items, period, staffFilter, storeFilter]
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return scoped
+      .filter(i =>
+        statusFilter === 'all'
+          ? true
+          : statusFilter === 'negotiate'
+            ? !!i.needsNegotiation && !isRed(i)
+            : statusFilter === 'dup'
+              ? isRed(i)
+              : i.status === statusFilter && !isRed(i)
+      )
+      .filter(
+        i =>
+          !q ||
+          [i.creatorId, i.creatorName, i.productName, i.staffName, i.contactInfo]
+            .some(v => (v || '').toLowerCase().includes(q))
+      )
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  }, [scoped, statusFilter, search, dup]);
+
+  // Everything below counts only valid entries: red duplicates are left out.
+  const counted = useMemo(() => scoped.filter(i => !isRed(i)), [scoped, dup]);
+
+  const counts = useMemo(() => {
+    const c: Record<string, number> = { total: counted.length, negotiate: 0, dup: scoped.length - counted.length };
+    STATUSES.forEach(s => (c[s.key] = 0));
+    counted.forEach(i => {
+      c[i.status] = (c[i.status] || 0) + 1;
+      if (i.needsNegotiation) c.negotiate += 1;
+    });
+    return c;
+  }, [scoped, counted]);
+
+  const totals = useMemo(
+    () => ({
+      orders: counted.reduce((s, i) => s + num(i.orders), 0),
+      gmv: counted.reduce((s, i) => s + num(i.gmv), 0),
+      cost: counted.reduce((s, i) => s + num(i.price), 0),
+    }),
+    [counted]
+  );
+
+  // Daily to-do: follow-ups due today or overdue, for creators still in progress.
+  const todo = useMemo(
+    () =>
+      counted
+        .filter(i => i.nextActionDate && i.nextActionDate <= today && i.status !== 'rejected')
+        .sort((a, b) => (a.nextActionDate || '').localeCompare(b.nextActionDate || '')),
+    [counted, today]
+  );
+
+  const byStaff = useMemo(() => {
+    const m: Record<string, { name: string; total: number; gmv: number; orders: number } & Record<KolStatus, number>> = {};
+    counted.forEach(i => {
+      const name = (i.staffName || '—').trim();
+      if (!m[name])
+        m[name] = { name, total: 0, gmv: 0, orders: 0, contacted: 0, sample_sent: 0, video_posted: 0, has_orders: 0, rejected: 0 };
+      m[name].total += 1;
+      m[name][i.status] += 1;
+      m[name].gmv += num(i.gmv);
+      m[name].orders += num(i.orders);
+    });
+    return Object.values(m).sort((a, b) => b.total - a.total);
+  }, [counted]);
+
+  /* ---------------- actions ---------------- */
+
+  const openNew = () => {
+    if (!reporter) return;
+    setForm(emptyForm(reporter));
+    setEditingId(null);
+  };
+
+  // Live duplicate check for the form: compare with entries made before this one.
+  const formDup = useMemo((): { level: DupLevel; other: KolCollab; reason?: string } | null => {
+    if (!form) return null;
+    const id = norm(form.creatorId);
+    const st = form.storeId || '';
+    const pr = norm(form.productName);
+    if (!id) return null;
+    const self = editingId ? allItems.find(x => x.id === editingId) : undefined;
+    const earlier = allItems.filter(
+      x => x.id !== editingId && (!self || byEntryOrder(x, self) < 0) && norm(x.creatorId) === id
+    );
+    const exact = st && pr ? earlier.find(x => x.storeId === st && norm(x.productName) === pr) : undefined;
+    if (exact) return { level: 'red', other: exact };
+    const others = allItems.filter(x => x.id !== editingId && norm(x.creatorId) === id && !isRed(x));
+    const sameStore = st ? others.find(x => x.storeId === st) : undefined;
+    if (sameStore) return { level: 'green', other: sameStore, reason: 'store' };
+    const sameProduct = pr ? others.find(x => norm(x.productName) === pr) : undefined;
+    if (sameProduct) return { level: 'green', other: sameProduct, reason: 'product' };
+    return null;
+  }, [form, allItems, editingId, dup]);
+  const openEdit = (i: KolCollab) => {
+    const { id, createdAt, updatedAt, ...rest } = i;
+    setForm({ ...emptyForm(i.staffName), ...rest });
+    setEditingId(id || null);
+  };
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form) return;
+    setSaving(true);
+    try {
+      const data = {
+        ...form,
+        creatorId: form.creatorId.trim().replace(/^@/, ''),
+        creatorName: form.creatorName.trim(),
+        productName: (form.productName || '').trim(),
+      };
+      if (editingId) await updateKolCollab(editingId, data);
+      else await createKolCollab(data);
+      setForm(null);
+      await load();
+    } catch (err: any) {
+      alert(err?.message || T('Lưu không thành công', '保存失败'));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const quickStatus = async (i: KolCollab, status: KolStatus) => {
+    if (!i.id) return;
+    setAllItems(list => list.map(x => (x.id === i.id ? { ...x, status, updatedAt: new Date().toISOString() } : x)));
+    try {
+      await updateKolCollab(i.id, { status });
+    } catch {
+      alert(T('Cập nhật trạng thái không thành công', '状态更新失败'));
+      load();
+    }
+  };
+  const remove = async (i: KolCollab) => {
+    if (!i.id || !confirm(T(`Xóa ${i.creatorName || i.creatorId}?`, `确定删除 ${i.creatorName || i.creatorId}？`))) return;
+    try {
+      await deleteKolCollab(i.id);
+      await load();
+    } catch {
+      alert(T('Xóa không thành công', '删除失败'));
+    }
+  };
+
+  const exportExcel = () =>
+    exportToExcel(
+      filtered.map(i => ({
+        [T('Nhân viên', '员工')]: i.staffName,
+        [T('Kiểm tra trùng', '重复检查')]: isRed(i)
+          ? T('Trùng 3/3 – không tính', '三项重复 – 不计入')
+          : i.id && dup.get(i.id)?.level === 'green'
+            ? T('Trùng 2/3', '两项重复')
+            : '',
+        [T('ID KOC/KOL', '达人ID')]: i.creatorId,
+        [T('Tên KOC/KOL', '达人名称')]: i.creatorName,
+        [T('Loại', '类型')]: i.creatorType || '',
+        [T('Phương thức liên hệ', '联系方式')]: i.contactMethod || '',
+        [T('Thông tin liên hệ', '联系信息')]: i.contactInfo || '',
+        [T('Cửa hàng', '店铺')]: storeName(i.storeId),
+        [T('Sản phẩm', '商品')]: i.productName || '',
+        [T('Trạng thái', '状态')]: statusLabel(i.status, lang),
+        [T('Cần thương lượng', '需谈判')]: i.needsNegotiation ? T('Có', '是') : '',
+        [T('Giá', '价格')]: num(i.price),
+        [T('Hoa hồng (%)', '佣金 (%)')]: num(i.commissionRate),
+        [T('Yêu cầu của KOC/KOL', '达人要求')]: i.creatorRequests || '',
+        [T('Hình thức hợp tác', '合作形式')]: collabLabel(i.collabType, lang),
+        [T('Link video/live', '视频/直播链接')]: i.contentLink || '',
+        [T('Số đơn', '订单数')]: num(i.orders),
+        [T('Doanh thu', '销售额')]: num(i.gmv),
+        [T('Việc cần làm', '待办')]: i.nextAction || '',
+        [T('Hạn', '截止日期')]: i.nextActionDate || '',
+        [T('Cập nhật', '更新时间')]: (i.updatedAt || '').slice(0, 10),
+      })),
+      `bao-cao-bd-kol-koc-${today}.xlsx`
+    );
+
+  /* ---------------- UI ---------------- */
+
+  const inputCls = 'mt-1 w-full border border-slate-300 rounded-md px-3 py-2 text-sm bg-white';
+  const set = (patch: Partial<KolCollab>) => setForm(f => (f ? { ...f, ...patch } : f));
+
+  return (
+    <div data-no-translate className="p-4 md:p-8 bg-[#f4f7fc] min-h-screen space-y-6 text-slate-800">
+      {/* Header */}
+      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-3">
+        <div>
+          <p className="text-[11px] uppercase tracking-[0.2em] text-[#1d6ae5] font-semibold">{T('Team BD', 'BD团队')}</p>
+          <h2 className="text-[26px] font-semibold text-slate-900 tracking-tight mt-1">
+            {T('Hợp tác KOL / KOC', '达人合作 KOL / KOC')}
+          </h2>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={exportExcel} className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white hover:bg-slate-50">
+            {T('Xuất Excel', '导出Excel')}
+          </button>
+          <button
+            onClick={openNew}
+            disabled={!reporter}
+            title={!reporter ? T('Chọn tên của bạn trước', '请先选择您的姓名') : undefined}
+            className="rounded-md px-4 py-2 text-sm bg-[#1d6ae5] text-white hover:bg-[#1659c4] disabled:bg-slate-300 disabled:cursor-not-allowed"
+          >
+            + {T('Thêm KOL/KOC', '新增达人')}
+          </button>
+        </div>
+      </div>
+
+      {/* Reporter: must be chosen before entering data */}
+      <div
+        className={`flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3 ${
+          reporter ? 'bg-white border-slate-200' : 'bg-amber-50 border-amber-300'
+        }`}
+      >
+        <span className="text-sm font-medium text-slate-800">{T('Bạn là ai?', '您是谁？')}</span>
+        <select
+          value={reporter}
+          onChange={e => setReporter(e.target.value)}
+          className={`border rounded-md px-3 py-2 text-sm bg-white min-w-[220px] ${reporter ? 'border-slate-300' : 'border-amber-400'}`}
+        >
+          <option value="">{T('— Chọn tên của bạn —', '— 选择您的姓名 —')}</option>
+          {reporterOptions.map(n => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+        <span className="text-sm text-slate-500">
+          {reporter
+            ? T(`Báo cáo bạn nhập sẽ ghi tên ${reporter}.`, `您录入的报告将记在 ${reporter} 名下。`)
+            : T('Chọn tên trước khi nhập báo cáo.', '录入报告前请先选择姓名。')}
+        </span>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-4">
+        <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden">
+          {(
+            [
+              ['all', T('Tất cả', '全部')],
+              ['today', T('Hôm nay', '今天')],
+              ['7d', T('7 ngày', '近7天')],
+              ['month', T('Tháng này', '本月')],
+            ] as [Period, string][]
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              onClick={() => setPeriod(k)}
+              className={`px-3.5 py-2 text-[13px] border-r border-slate-200 last:border-r-0 ${
+                period === k ? 'bg-[#1d6ae5] text-white' : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {admin && (
+          <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
+            <option value="all">{T('Tất cả nhân viên', '全部员工')}</option>
+            {staffOptions.map(n => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        )}
+        <select value={storeFilter} onChange={e => setStoreFilter(e.target.value)} className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
+          <option value="all">{T('Tất cả cửa hàng', '所有店铺')}</option>
+          {stores.map(s => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <input
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          placeholder={T('Tìm ID, tên KOL/KOC, sản phẩm…', '搜索达人ID、名称、商品…')}
+          className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white w-64"
+        />
+      </div>
+
+      {loading ? (
+        <p className="text-sm text-slate-500">{T('Đang tải...', '加载中...')}</p>
+      ) : error ? (
+        <p className="text-sm text-rose-700">{error}</p>
+      ) : (
+        <>
+          {/* Status funnel */}
+          <div className="grid grid-cols-2 md:grid-cols-5 xl:grid-cols-10 gap-3">
+            {[
+              { key: 'all', label: T('Tổng KOL/KOC', '达人总数'), value: counts.total, dot: 'bg-slate-800' },
+              ...STATUSES.map(s => ({ key: s.key, label: pick(lang, s.vi, s.zh), value: counts[s.key] || 0, dot: s.dot })),
+              { key: 'negotiate', label: T('Cần thương lượng', '需谈判'), value: counts.negotiate, dot: 'bg-[#e0a526]' },
+              { key: 'dup', label: T('Trùng – không tính', '重复 – 不计入'), value: counts.dup, dot: 'bg-rose-600' },
+            ].map(c => (
+              <button
+                key={c.key}
+                onClick={() => setStatusFilter(c.key as any)}
+                className={`text-left bg-white border rounded-lg p-4 transition-colors ${
+                  statusFilter === c.key ? 'border-[#1d6ae5] ring-1 ring-[#1d6ae5]' : 'border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                  <span className={`h-1.5 w-1.5 rounded-full ${c.dot}`} />
+                  {c.label}
+                </p>
+                <p className="text-2xl font-semibold text-slate-900 tabular-nums mt-1">{c.value}</p>
+              </button>
+            ))}
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-[11px] text-slate-500">{T('Doanh thu từ KOL/KOC', '达人带货销售额')}</p>
+              <p className="text-xl font-semibold text-slate-900 tabular-nums mt-1 whitespace-nowrap" title={formatCurrency(totals.gmv)}>
+                {(() => {
+                  const v = totals.gmv;
+                  const t = (x: number, d: number) => x.toFixed(d).replace(/\.?0+$/, '');
+                  if (lang === 'zh') return v >= 1e8 ? `${t(v / 1e8, 2)}亿` : v >= 1e4 ? `${t(v / 1e4, 0)}万` : `${v}`;
+                  return v >= 1e9 ? `${t(v / 1e9, 2)} tỷ` : v >= 1e6 ? `${t(v / 1e6, 1)} tr` : formatCurrency(v);
+                })()}
+                {totals.gmv >= 1e4 ? ' ₫' : ''}
+              </p>
+              <p className="text-[11px] text-slate-500 tabular-nums">
+                {totals.orders.toLocaleString('vi-VN')} {T('đơn', '单')}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            {/* To-do */}
+            <div className="bg-white border border-slate-200 rounded-lg p-6">
+              <h3 className="text-[15px] font-semibold text-slate-900">
+                {T('Việc cần làm hôm nay', '今日待办')}{' '}
+                <span className="text-xs font-medium text-slate-500 tabular-nums">{todo.length}</span>
+              </h3>
+              {todo.length === 0 ? (
+                <p className="mt-4 text-sm text-slate-500">{T('Không có việc đến hạn.', '暂无到期待办。')}</p>
+              ) : (
+                <ul className="mt-3 divide-y divide-slate-100 max-h-[320px] overflow-y-auto pr-1">
+                  {todo.map(i => {
+                    const overdue = (i.nextActionDate || '') < today;
+                    return (
+                      <li key={i.id} className="py-2.5 text-sm">
+                        <button onClick={() => openEdit(i)} className="text-left w-full">
+                          <div className="flex justify-between gap-2">
+                            <span className="font-medium text-slate-900 truncate">{i.creatorName || i.creatorId}</span>
+                            <span className={`text-xs tabular-nums ${overdue ? 'text-rose-700' : 'text-slate-500'}`}>
+                              {overdue ? T('Quá hạn ', '已逾期 ') : ''}
+                              {fmtDay(i.nextActionDate)}
+                            </span>
+                          </div>
+                          <p className="text-slate-600">{i.nextAction || '—'}</p>
+                          {admin && <p className="text-xs text-slate-400">{i.staffName}</p>}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            {/* By staff */}
+            <div className="xl:col-span-2 bg-white border border-slate-200 rounded-lg p-6">
+              <h3 className="text-[15px] font-semibold text-slate-900 mb-3">{T('Theo nhân viên', '按员工统计')}</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm tabular-nums">
+                  <thead>
+                    <tr className="text-left text-[11px] text-slate-500 uppercase tracking-[0.06em] border-b border-slate-200">
+                      <th className="py-2 pr-2">{T('Nhân viên', '员工')}</th>
+                      <th className="py-2 px-2 text-right">{T('Tổng', '总数')}</th>
+                      {STATUSES.map(s => (
+                        <th key={s.key} className="py-2 px-2 text-right">
+                          {pick(lang, s.vi, s.zh)}
+                        </th>
+                      ))}
+                      <th className="py-2 pl-2 text-right">{T('Doanh thu', '销售额')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {byStaff.map(r => (
+                      <tr key={r.name} className="border-b border-slate-100 last:border-0">
+                        <td className="py-2 pr-2 font-medium text-slate-900">{r.name}</td>
+                        <td className="py-2 px-2 text-right font-medium">{r.total}</td>
+                        {STATUSES.map(s => (
+                          <td key={s.key} className="py-2 px-2 text-right text-slate-600">
+                            {r[s.key] || '·'}
+                          </td>
+                        ))}
+                        <td className="py-2 pl-2 text-right whitespace-nowrap">{formatCurrency(r.gmv)}</td>
+                      </tr>
+                    ))}
+                    {byStaff.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="py-6 text-center text-slate-400">
+                          {T('Chưa có dữ liệu', '暂无数据')}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Detail table */}
+          <div className="bg-white border border-slate-200 rounded-lg p-6">
+            <h3 className="text-[15px] font-semibold text-slate-900 mb-3">
+              {T('Chi tiết', '明细')} <span className="text-xs font-medium text-slate-500 tabular-nums">{filtered.length}</span>
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm tabular-nums">
+                <thead>
+                  <tr className="text-left text-[11px] text-slate-500 uppercase tracking-[0.06em] border-b border-slate-200 whitespace-nowrap">
+                    <th className="py-2 pr-3">{T('Nhân viên', '员工')}</th>
+                    <th className="py-2 px-3">{T('KOL/KOC', '达人')}</th>
+                    <th className="py-2 px-3">{T('Liên hệ', '联系方式')}</th>
+                    <th className="py-2 px-3">{T('Cửa hàng · Sản phẩm', '店铺 · 商品')}</th>
+                    <th className="py-2 px-3">{T('Trạng thái', '状态')}</th>
+                    <th className="py-2 px-3">{T('Đàm phán', '谈判')}</th>
+                    <th className="py-2 px-3">{T('Yêu cầu của KOL/KOC', '达人要求')}</th>
+                    <th className="py-2 px-3">{T('Hợp tác', '合作形式')}</th>
+                    <th className="py-2 px-3 text-right">{T('Đơn · Doanh thu', '订单 · 销售额')}</th>
+                    <th className="py-2 px-3">{T('Việc tiếp theo', '下一步')}</th>
+                    <th className="py-2 pl-3" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map(i => {
+                    const d = i.id ? dup.get(i.id) : undefined;
+                    return (
+                    <tr
+                      key={i.id}
+                      className={`border-b border-slate-100 last:border-0 align-top ${
+                        d?.level === 'red'
+                          ? 'bg-rose-50 text-slate-500'
+                          : d?.level === 'green'
+                            ? 'bg-emerald-50/60 hover:bg-emerald-50'
+                            : 'hover:bg-slate-50/70'
+                      }`}
+                    >
+                      <td className="py-3 pr-3 whitespace-nowrap">{i.staffName || '—'}</td>
+                      <td className="py-3 px-3">
+                        <div className="font-medium text-slate-900">{i.creatorName || '—'}</div>
+                        <div className="text-xs text-slate-500">
+                          @{i.creatorId || '—'}
+                          {i.creatorType ? ` · ${i.creatorType}` : ''}
+                        </div>
+                        {d?.level === 'red' && (
+                          <div className="mt-1 text-[11px] font-medium text-rose-700">
+                            {T('Trùng ID + cửa hàng + SP · không tính', '达人ID+店铺+商品重复 · 不计入')}
+                            <div className="font-normal text-rose-600">
+                              {T('Đã có', '已由')} {d.first?.staffName} {T('nhập ngày', '录入于')} {fmtDay(d.first?.createdAt?.slice(0, 10))}
+                            </div>
+                          </div>
+                        )}
+                        {d?.level === 'green' && (
+                          <div className="mt-1 text-[11px] font-medium text-emerald-700">
+                            {d.reason === 'product'
+                              ? T('Trùng ID + sản phẩm (khác cửa hàng)', '达人ID+商品重复（店铺不同）')
+                              : d.reason === 'store'
+                                ? T('Trùng ID + cửa hàng (khác SP)', '达人ID+店铺重复（商品不同）')
+                                : T('Trùng 2/3 với dòng khác', '与其他记录两项重复')}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3">
+                        <div>{i.contactMethod || '—'}</div>
+                        <div className="text-xs text-slate-500 break-all max-w-[160px]">{i.contactInfo}</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div>{storeName(i.storeId)}</div>
+                        <div className="text-xs text-slate-500">{i.productName || '—'}</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <select
+                          value={i.status}
+                          onChange={e => quickStatus(i, e.target.value as KolStatus)}
+                          className="border border-slate-200 rounded px-2 py-1 text-xs bg-white"
+                        >
+                          {STATUSES.map(s => (
+                            <option key={s.key} value={s.key}>
+                              {pick(lang, s.vi, s.zh)}
+                            </option>
+                          ))}
+                        </select>
+                        {i.needsNegotiation && (
+                          <div className="text-[11px] text-[#b7791f] mt-1">{T('Cần thương lượng', '需谈判')}</div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div>{num(i.price) ? formatCurrency(num(i.price)) : '—'}</div>
+                        <div className="text-xs text-slate-500">
+                          {T('Hoa hồng', '佣金')} {num(i.commissionRate) ? `${num(i.commissionRate)}%` : '—'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 max-w-[220px] text-slate-600">{i.creatorRequests || '—'}</td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div>{collabLabel(i.collabType, lang)}</div>
+                        {i.contentLink && (
+                          <a href={i.contentLink} target="_blank" rel="noopener noreferrer" className="text-xs text-[#1d6ae5] hover:underline">
+                            {T('Xem link', '查看链接')}
+                          </a>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-right whitespace-nowrap">
+                        <div>{num(i.orders) || '—'}</div>
+                        <div className="text-xs text-slate-500">{num(i.gmv) ? formatCurrency(num(i.gmv)) : ''}</div>
+                      </td>
+                      <td className="py-3 px-3 max-w-[200px]">
+                        <div className="text-slate-700">{i.nextAction || '—'}</div>
+                        {i.nextActionDate && (
+                          <div className={`text-xs ${i.nextActionDate < today && i.status !== 'rejected' ? 'text-rose-700' : 'text-slate-500'}`}>
+                            {fmtDay(i.nextActionDate)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 pl-3 text-right whitespace-nowrap">
+                        <button onClick={() => openEdit(i)} className="text-[#1d6ae5] hover:underline mr-3">
+                          {T('Sửa', '编辑')}
+                        </button>
+                        <button onClick={() => remove(i)} className="text-slate-400 hover:text-rose-700">
+                          {T('Xóa', '删除')}
+                        </button>
+                      </td>
+                    </tr>
+                    );
+                  })}
+                  {filtered.length === 0 && (
+                    <tr>
+                      <td colSpan={11} className="py-8 text-center text-slate-400">
+                        {T('Chưa có dữ liệu. Bấm "+ Thêm KOL/KOC" để bắt đầu.', '暂无数据。点击“+ 新增达人”开始。')}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Form */}
+      {form && (
+        <div className="fixed inset-0 bg-black/30 z-[60] flex items-start justify-center p-4 overflow-y-auto" onClick={() => setForm(null)}>
+          <form onSubmit={save} onClick={e => e.stopPropagation()} className="bg-white rounded-lg w-full max-w-3xl p-6 my-8 space-y-5 shadow-xl">
+            <h3 className="text-lg font-semibold text-slate-900">
+              {editingId ? T('Sửa KOL/KOC', '编辑达人') : T('Thêm KOL/KOC', '新增达人')}
+            </h3>
+            {formDup && (
+              <div
+                className={`rounded-md border px-4 py-3 text-sm ${
+                  formDup.level === 'red'
+                    ? 'bg-rose-50 border-rose-300 text-rose-800'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                }`}
+              >
+                {formDup.level === 'red' ? (
+                  <>
+                    <b>{T('Trùng ID + cửa hàng + sản phẩm.', '达人ID、店铺、商品均重复。')}</b>{' '}
+                    {T(
+                      `${formDup.other.staffName} đã nhập ngày ${fmtDay(formDup.other.createdAt?.slice(0, 10))}. Nếu lưu, dòng này sẽ hiện đỏ và không được tính.`,
+                      `${formDup.other.staffName} 已于 ${fmtDay(formDup.other.createdAt?.slice(0, 10))} 录入。若保存，此记录将标红且不计入。`
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <b>
+                      {formDup.reason === 'store'
+                        ? T('Trùng ID + cửa hàng, khác sản phẩm.', '达人ID与店铺相同，商品不同。')
+                        : T('Trùng ID + sản phẩm, khác cửa hàng.', '达人ID与商品相同，店铺不同。')}
+                    </b>{' '}
+                    {T(
+                      `Vẫn được tính, sẽ hiện xanh (đã có ${formDup.other.staffName} nhập).`,
+                      `仍计入，标为绿色（${formDup.other.staffName} 已录入）。`
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Nhân viên BD', 'BD员工')} *</span>
+                {admin ? (
+                  <select required value={form.staffName} onChange={e => set({ staffName: e.target.value })} className={inputCls}>
+                    <option value="">—</option>
+                    {staffOptions.map(n => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input value={form.staffName} readOnly className={`${inputCls} bg-slate-50`} />
+                )}
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('ID KOC/KOL', '达人ID')} *</span>
+                <input required value={form.creatorId} onChange={e => set({ creatorId: e.target.value.replace(/^@/, '') })} placeholder="tiktok_id" className={inputCls} />
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Tên KOC/KOL', '达人名称')} *</span>
+                <input required value={form.creatorName} onChange={e => set({ creatorName: e.target.value })} className={inputCls} />
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Loại', '类型')}</span>
+                <select value={form.creatorType} onChange={e => set({ creatorType: e.target.value as 'KOL' | 'KOC' })} className={inputCls}>
+                  <option value="KOC">KOC</option>
+                  <option value="KOL">KOL</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Phương thức liên hệ', '联系方式')}</span>
+                <select value={form.contactMethod} onChange={e => set({ contactMethod: e.target.value })} className={inputCls}>
+                  {CONTACT_METHODS.map(m => (
+                    <option key={m.vi} value={m.vi}>
+                      {pick(lang, m.vi, m.zh)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('SĐT / link / email', '电话 / 链接 / 邮箱')}</span>
+                <input value={form.contactInfo} onChange={e => set({ contactInfo: e.target.value })} className={inputCls} />
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Cửa hàng', '店铺')}</span>
+                <select value={form.storeId} onChange={e => set({ storeId: e.target.value })} className={inputCls}>
+                  <option value="">—</option>
+                  {stores.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block md:col-span-2">
+                <span className="text-xs text-slate-500">{T('Sản phẩm', '商品')}</span>
+                <input list="bd-products" value={form.productName} onChange={e => set({ productName: e.target.value })} className={inputCls} />
+                <datalist id="bd-products">
+                  {products.map(p => (
+                    <option key={p.id} value={p.name} />
+                  ))}
+                </datalist>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-slate-100 pt-4">
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Trạng thái', '状态')}</span>
+                <select value={form.status} onChange={e => set({ status: e.target.value as KolStatus })} className={inputCls}>
+                  {STATUSES.map(s => (
+                    <option key={s.key} value={s.key}>
+                      {pick(lang, s.vi, s.zh)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Hình thức hợp tác', '合作形式')}</span>
+                <select value={form.collabType} onChange={e => set({ collabType: e.target.value as CollabType })} className={inputCls}>
+                  {COLLAB_TYPES.map(c => (
+                    <option key={c.key} value={c.key}>
+                      {pick(lang, c.vi, c.zh)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-2 mt-6 text-sm">
+                <input type="checkbox" checked={!!form.needsNegotiation} onChange={e => set({ needsNegotiation: e.target.checked })} />
+                {T('Cần thương lượng', '需谈判')}
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Giá đàm phán (₫)', '谈判价格 (₫)')}</span>
+                <input type="number" min="0" value={form.price} onChange={e => set({ price: num(e.target.value) })} className={inputCls} />
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Hoa hồng (%)', '佣金 (%)')}</span>
+                <input type="number" min="0" step="0.1" value={form.commissionRate} onChange={e => set({ commissionRate: num(e.target.value) })} className={inputCls} />
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Link video / live', '视频 / 直播链接')}</span>
+                <input value={form.contentLink} onChange={e => set({ contentLink: e.target.value })} className={inputCls} />
+              </label>
+              <label className="block md:col-span-3">
+                <span className="text-xs text-slate-500">{T('Yêu cầu của KOC/KOL', '达人要求')}</span>
+                <textarea rows={2} value={form.creatorRequests} onChange={e => set({ creatorRequests: e.target.value })} className={inputCls} />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-slate-100 pt-4">
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Số đơn', '订单数')}</span>
+                <input type="number" min="0" value={form.orders} onChange={e => set({ orders: num(e.target.value) })} className={inputCls} />
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Doanh thu (₫)', '销售额 (₫)')}</span>
+                <input type="number" min="0" value={form.gmv} onChange={e => set({ gmv: num(e.target.value) })} className={inputCls} />
+              </label>
+              <div />
+              <label className="block md:col-span-2">
+                <span className="text-xs text-slate-500">{T('Việc cần làm tiếp', '下一步工作')}</span>
+                <input value={form.nextAction} onChange={e => set({ nextAction: e.target.value })} placeholder={T('VD: Nhắc KOC lên video', '例：提醒达人发布视频')} className={inputCls} />
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Hạn', '截止日期')}</span>
+                <input type="date" value={form.nextActionDate} onChange={e => set({ nextActionDate: e.target.value })} className={inputCls} />
+              </label>
+              <label className="block md:col-span-3">
+                <span className="text-xs text-slate-500">{T('Ghi chú', '备注')}</span>
+                <textarea rows={2} value={form.notes} onChange={e => set({ notes: e.target.value })} className={inputCls} />
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setForm(null)} className="px-4 py-2 text-sm border border-slate-300 rounded-md">
+                {T('Hủy', '取消')}
+              </button>
+              <button type="submit" disabled={saving} className="px-5 py-2 text-sm bg-[#1d6ae5] text-white rounded-md disabled:opacity-50">
+                {saving ? T('Đang lưu...', '保存中...') : T('Lưu', '保存')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

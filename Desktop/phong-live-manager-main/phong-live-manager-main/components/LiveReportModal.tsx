@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { MOCK_STORES, fetchStores, fetchPersonnel } from '../services/dataService';
-import { LiveReport, Personnel } from '../types';
+import { MOCK_STORES, fetchStores, fetchPersonnel, fetchProducts } from '../services/dataService';
+import { LiveReport, Personnel, Product, SoldItem } from '../types';
+import { formatCurrency } from '../utils/formatUtils';
 import { isPartner, getPartnerId, isAdmin } from '../utils/permissionUtils';
 
 interface LiveReportModalProps {
@@ -32,6 +33,7 @@ const calculateDuration = (startTime: string, endTime: string): string => {
 export const LiveReportModal: React.FC<LiveReportModalProps> = ({ isOpen, onClose, onSubmit, initialData, isEdit = false, reports: propReports }) => {
   const [stores, setStores] = React.useState(MOCK_STORES);
   const [personnel, setPersonnel] = React.useState<Personnel[]>([]);
+  const [products, setProducts] = React.useState<Product[]>([]);
 
   React.useEffect(() => {
     if (isOpen) {
@@ -49,6 +51,11 @@ export const LiveReportModal: React.FC<LiveReportModalProps> = ({ isOpen, onClos
         setStores(MOCK_STORES);
       });
       
+      // Danh mục sản phẩm để nhập giá vốn
+      fetchProducts()
+        .then(list => setProducts(list.filter(p => p.active !== false)))
+        .catch(() => setProducts([]));
+
       // Load personnel để lấy danh sách host
       fetchPersonnel().then(data => {
         setPersonnel(data);
@@ -90,7 +97,8 @@ export const LiveReportModal: React.FC<LiveReportModalProps> = ({ isOpen, onClos
     productClicks: 0,
     newFollowers: 0,
     reporter: localStorage.getItem('currentUser') || '',
-    shift: undefined
+    shift: undefined,
+    items: []
   };
 
   const [formData, setFormData] = useState<Omit<LiveReport, 'id'>>(initialData ? {
@@ -115,7 +123,8 @@ export const LiveReportModal: React.FC<LiveReportModalProps> = ({ isOpen, onClos
         productClicks: initialData.productClicks || 0,
         newFollowers: initialData.newFollowers || 0,
         reporter: initialData.reporter || localStorage.getItem('currentUser') || '',
-        shift: initialData.shift
+        shift: initialData.shift,
+        items: initialData.items || []
       } : defaultFormData);
 
   const [loading, setLoading] = useState(false);
@@ -153,7 +162,8 @@ export const LiveReportModal: React.FC<LiveReportModalProps> = ({ isOpen, onClos
           productClicks: initialData.productClicks || 0,
           newFollowers: initialData.newFollowers || 0,
           reporter: initialData.reporter || localStorage.getItem('currentUser') || '',
-          shift: initialData.shift
+          shift: initialData.shift,
+          items: initialData.items || []
         });
         
         // If host doesn't exist in list, show custom input
@@ -193,11 +203,26 @@ export const LiveReportModal: React.FC<LiveReportModalProps> = ({ isOpen, onClos
     }));
   };
 
+  // --- Sản phẩm đã bán ---
+  const items: SoldItem[] = formData.items || [];
+  const setItems = (next: SoldItem[]) => setFormData(prev => ({ ...prev, items: next }));
+  const addItem = () => setItems([...items, { productId: '', productName: '', quantity: 1, unitCost: 0 }]);
+  const updateItem = (i: number, patch: Partial<SoldItem>) =>
+    setItems(items.map((it, idx) => (idx === i ? { ...it, ...patch } : it)));
+  const removeItem = (i: number) => setItems(items.filter((_, idx) => idx !== i));
+  const chooseProduct = (i: number, productId: string) => {
+    const p = products.find(x => x.id === productId);
+    updateItem(i, { productId, productName: p?.name || '', unitCost: Number(p?.costPrice) || 0 });
+  };
+  const totalCost = items.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unitCost) || 0), 0);
+  const sessionProfit = (Number(formData.gmv) || 0) - totalCost - (Number(formData.adCost) || 0);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     try {
-      await onSubmit(formData);
+      const cleanItems = items.filter(it => it.productId && Number(it.quantity) > 0);
+      await onSubmit({ ...formData, items: cleanItems });
       onClose();
       // Reset form but keep date/store for convenience
       setFormData(prev => ({
@@ -209,6 +234,7 @@ export const LiveReportModal: React.FC<LiveReportModalProps> = ({ isOpen, onClos
         orders: 0,
         viewers: 0,
         totalViews: 0,
+        items: [],
         reporter: localStorage.getItem('currentUser') || ''
       }));
     } catch (err) {
@@ -349,6 +375,91 @@ export const LiveReportModal: React.FC<LiveReportModalProps> = ({ isOpen, onClos
               <div>
                 <label className="block text-xs font-medium text-gray-700 mb-1">GPM (直播千次金额)</label>
                 <input type="number" name="gpm" value={formData.gpm} onChange={handleChange} className="w-full border rounded px-3 py-2" />
+              </div>
+            </div>
+          </div>
+
+          {/* Section: Sản phẩm đã bán & giá vốn */}
+          <div className="bg-white p-4 rounded border border-gray-200">
+            <div className="flex items-center justify-between mb-3 border-b border-gray-200 pb-1">
+              <h3 className="text-sm font-bold text-gray-800 uppercase">
+                Sản phẩm đã bán & Giá vốn <span className="font-normal text-gray-400 normal-case ml-1">已售商品与成本</span>
+              </h3>
+              <button type="button" onClick={addItem} className="text-sm text-[#1d6ae5] hover:underline">
+                + Thêm sản phẩm
+              </button>
+            </div>
+            {products.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                Chưa có danh mục sản phẩm. Vào mục "Sản phẩm & Giá vốn" để nhập giá vốn trước.
+              </p>
+            ) : items.length === 0 ? (
+              <p className="text-sm text-gray-500">Bấm "+ Thêm sản phẩm" để nhập sản phẩm và số lượng bán trong phiên.</p>
+            ) : (
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-gray-500 border-b">
+                    <th className="py-1.5 pr-2">Sản phẩm</th>
+                    <th className="py-1.5 px-2 w-24 text-right">Số lượng</th>
+                    <th className="py-1.5 px-2 w-32 text-right">Giá vốn/SP</th>
+                    <th className="py-1.5 px-2 w-36 text-right">Thành tiền</th>
+                    <th className="w-8" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((it, i) => (
+                    <tr key={i} className="border-b border-gray-100">
+                      <td className="py-1.5 pr-2">
+                        <select
+                          value={it.productId}
+                          onChange={e => chooseProduct(i, e.target.value)}
+                          className="w-full border rounded px-2 py-1.5"
+                        >
+                          <option value="">— Chọn sản phẩm —</option>
+                          {products.map(p => (
+                            <option key={p.id} value={p.id}>
+                              {p.sku ? `${p.sku} · ` : ''}
+                              {p.name}
+                            </option>
+                          ))}
+                          {it.productId && !products.some(p => p.id === it.productId) && (
+                            <option value={it.productId}>{it.productName}</option>
+                          )}
+                        </select>
+                      </td>
+                      <td className="py-1.5 px-2">
+                        <input
+                          type="number"
+                          min="0"
+                          value={it.quantity}
+                          onChange={e => updateItem(i, { quantity: e.target.value === '' ? 0 : Number(e.target.value) })}
+                          className="w-full border rounded px-2 py-1.5 text-right"
+                        />
+                      </td>
+                      <td className="py-1.5 px-2 text-right text-gray-600">{formatCurrency(it.unitCost || 0)}</td>
+                      <td className="py-1.5 px-2 text-right font-medium">
+                        {formatCurrency((Number(it.quantity) || 0) * (Number(it.unitCost) || 0))}
+                      </td>
+                      <td className="py-1.5 text-right">
+                        <button type="button" onClick={() => removeItem(i)} className="text-gray-400 hover:text-red-600" title="Xóa dòng">
+                          ✕
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-3 text-sm">
+              <div>
+                <p className="text-xs text-gray-500">Tổng giá vốn</p>
+                <p className="font-bold text-gray-800">{formatCurrency(totalCost)}</p>
+              </div>
+              <div>
+                <p className="text-xs text-gray-500">Lãi phiên (GMV − giá vốn − QC)</p>
+                <p className={`font-bold ${sessionProfit < 0 ? 'text-red-600' : 'text-gray-800'}`}>
+                  {items.length ? formatCurrency(sessionProfit) : '—'}
+                </p>
               </div>
             </div>
           </div>

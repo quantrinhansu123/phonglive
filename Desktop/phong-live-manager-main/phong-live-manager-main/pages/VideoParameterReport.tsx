@@ -729,7 +729,7 @@ export const VideoParameterReport: React.FC = () => {
         <div className="bg-white rounded shadow-sm border border-gray-200 overflow-hidden">
           <div className="p-4 border-b border-gray-200 flex justify-between items-center">
             <div className="flex items-center gap-4">
-              <h3 className="text-lg font-bold text-gray-800">Danh sách Video & Đánh giá (视频列表和评估) ({filteredVideos.length} bản ghi (条记录))</h3>
+              <h3 className="text-lg font-bold text-gray-800"><span>Danh sách Video & Đánh giá (视频列表和评估)</span> <span className="text-sm font-normal text-gray-500">· {filteredVideos.length} <span>bản ghi (条记录)</span></span></h3>
               {selectedVideoIds.size > 0 && (
                 <span className="text-sm text-blue-600 font-medium">
                   Đã chọn: {selectedVideoIds.size} video (已选择: {selectedVideoIds.size} 个视频)

@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { fetchPersonnel } from '../services/dataService';
+import { APP_NAME, Lang, setLang, useLang } from '../utils/i18n';
+import { setPersonalMenus } from '../utils/menuAccess';
 
 export const Login: React.FC = () => {
     const [email, setEmail] = useState('');
@@ -37,6 +39,7 @@ export const Login: React.FC = () => {
                     localStorage.setItem('currentUserRole', roleToStore);
                     localStorage.setItem('currentUserDepartment', user.department || '');
                     localStorage.setItem('currentUserPosition', user.position || '');
+                    setPersonalMenus(user.visibleMenuIds);
                     navigate('/');
                     window.location.reload();
                     return;
@@ -53,10 +56,27 @@ export const Login: React.FC = () => {
         }
     };
 
+    const lang = useLang();
+
     return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-100">
-            <div className="bg-white p-8 rounded shadow-md w-full max-w-sm">
-                <h2 className="text-2xl font-bold text-center text-gray-800 mb-6 uppercase">Đăng nhập hệ thống (系统登录)</h2>
+        <div className="min-h-screen flex flex-col items-center justify-center bg-[#f4f7fc] px-4">
+            <div className="w-full max-w-sm flex items-center justify-between mb-4">
+                <p className="text-[#1d6ae5] font-semibold tracking-[0.12em] uppercase text-sm">{APP_NAME[lang]}</p>
+                <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden text-xs">
+                    {(['vi', 'zh'] as Lang[]).map(l => (
+                        <button
+                            key={l}
+                            type="button"
+                            onClick={() => setLang(l)}
+                            className={`px-3 py-1.5 ${lang === l ? 'bg-[#1d6ae5] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+                        >
+                            {l === 'vi' ? 'Tiếng Việt' : '中文'}
+                        </button>
+                    ))}
+                </div>
+            </div>
+            <div className="bg-white p-8 rounded-lg border border-slate-200 w-full max-w-sm">
+                <h2 className="text-2xl font-semibold text-center text-slate-900 mb-6">Đăng nhập hệ thống (系统登录)</h2>
 
                 {error && (
                     <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2 rounded mb-4 text-sm text-center">

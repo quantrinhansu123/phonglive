@@ -4,17 +4,8 @@ import { getMenuPermissions, loadMenuPermissions } from '../utils/permissionUtil
 import { ReportType } from '../types';
 import { isAdmin } from '../utils/permissionUtils';
 
-const MENU_ITEMS = [
-  { id: ReportType.DASHBOARD, label: 'Dashboard (仪表板)' },
-  { id: ReportType.LIVE_ADS, label: 'Quản lý Live (直播管理)' },
-  { id: 'live_report_detail', label: 'Chi tiết Báo Cáo Live (直播报告详情)' },
-  { id: ReportType.VIDEO_PARAM, label: 'Quản lý Video & KPI (视频和KPI管理)' },
-  { id: ReportType.STORE_MGR, label: 'Quản lý Cửa Hàng (店铺管理)' },
-  { id: 'store_overview', label: 'Tổng Quan Cửa Hàng (店铺总览)' },
-  { id: ReportType.PERSONNEL, label: 'Nhân sự (人事)' },
-  { id: ReportType.CPQC, label: 'CPQC (成本管理)' },
-  { id: ReportType.SALARY_REPORT, label: 'Báo Cáo Lương (工资报告)' },
-];
+import { MENU_ITEMS as ALL_MENU_ITEMS } from '../utils/menuAccess';
+const MENU_ITEMS = ALL_MENU_ITEMS.filter(m => !m.adminOnly);
 
 export const MenuPermissions: React.FC = () => {
   const [permissions, setPermissions] = useState<any[]>([]);

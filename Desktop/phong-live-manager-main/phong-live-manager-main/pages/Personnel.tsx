@@ -6,18 +6,9 @@ import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { Personnel as PersonnelType, LiveReport, ReportType } from '../types';
 import { isPartner, getPartnerId, isAdmin, getCurrentUserId, isRegularEmployee, getCurrentUserName } from '../utils/permissionUtils';
 
-// Menu items list (same as in Sidebar)
-const MENU_ITEMS = [
-  { id: ReportType.DASHBOARD, label: 'Dashboard (仪表板)' },
-  { id: ReportType.LIVE_ADS, label: 'Quản lý Live (直播管理)' },
-  { id: 'live_report_detail', label: 'Chi tiết Báo Cáo Live (直播报告详情)' },
-  { id: ReportType.VIDEO_PARAM, label: 'Quản lý Video & KPI (视频和KPI管理)' },
-  { id: ReportType.STORE_MGR, label: 'Quản lý Cửa Hàng (店铺管理)' },
-  { id: 'store_overview', label: 'Tổng Quan Cửa Hàng (店铺总览)' },
-  { id: ReportType.PERSONNEL, label: 'Nhân sự (人事)' },
-  { id: ReportType.CPQC, label: 'CPQC (成本管理)' },
-  { id: ReportType.SALARY_REPORT, label: 'Báo Cáo Lương (工资报告)' },
-];
+import { MENU_ITEMS as ALL_MENU_ITEMS } from '../utils/menuAccess';
+// Menus that can be given to a person (admin-only pages are left out)
+const MENU_ITEMS = ALL_MENU_ITEMS.filter(m => !m.adminOnly);
 
 export const Personnel: React.FC = () => {
   const [personnelList, setPersonnelList] = useState<PersonnelType[]>([]);
@@ -143,7 +134,8 @@ export const Personnel: React.FC = () => {
     setFormData({
       ...person,
       password: person.password || '', // Edit mode might blank out password or keep it, simple approach: show it
-      allowedMenuIds: person.allowedMenuIds || [] // Ensure allowedMenuIds is array
+      allowedMenuIds: person.allowedMenuIds || [], // (cũ) giữ nguyên khi lưu
+      visibleMenuIds: person.visibleMenuIds || []
     });
     setIsEditing(true);
     setShowForm(true);
@@ -157,6 +149,14 @@ export const Personnel: React.FC = () => {
       } else {
         return { ...prev, allowedMenuIds: [...currentMenus, menuId] };
       }
+    });
+  };
+
+  // Mục được xem (trường mới visibleMenuIds; danh sách cũ allowedMenuIds giữ nguyên, không dùng)
+  const toggleVisibleMenu = (menuId: string) => {
+    setFormData(prev => {
+      const cur = prev.visibleMenuIds || [];
+      return { ...prev, visibleMenuIds: cur.includes(menuId) ? cur.filter(id => id !== menuId) : [...cur, menuId] };
     });
   };
 
@@ -352,11 +352,12 @@ export const Personnel: React.FC = () => {
                   <label className="block text-sm font-medium text-gray-700">Phòng ban (部门)</label>
                   <select name="department" value={formData.department} onChange={handleInputChange} className="w-full border rounded px-3 py-2 mt-1 bg-white">
                     <option value="">Chọn phòng ban (选择部门)</option>
-                    <option value="Live">Team Live</option>
-                    <option value="Media">Team Media/Video</option>
-                    <option value="Sale">Team Sale</option>
-                    <option value="HR">Hành chính/Nhân sự</option>
-                    <option value="Management">Ban Giám Đốc</option>
+                    <option value="Live">Team Live (直播团队)</option>
+                    <option value="Media">Team Media/Video (媒体团队)</option>
+                    <option value="BD">Team BD – KOL/KOC (BD团队)</option>
+                    <option value="Sale">Team Sale (销售团队)</option>
+                    <option value="HR">Hành chính/Nhân sự (行政人事)</option>
+                    <option value="Management">Ban Giám Đốc (管理层)</option>
                     <option value="Đối tác">Đối tác (合作伙伴)</option>
                   </select>
                 </div>
@@ -417,6 +418,53 @@ export const Personnel: React.FC = () => {
                         </select>
                       </div>
                     )}
+                    {/* Quyền xem từng mục */}
+                    <div className="col-span-2 border border-slate-200 rounded-md p-4 bg-slate-50">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div>
+                          <p className="text-sm font-medium text-gray-800">Được xem các mục (可访问栏目)</p>
+                          <p className="text-xs text-gray-500 mt-0.5">
+                            {formData.role === 'admin'
+                              ? 'Admin xem được tất cả các mục. (管理员可访问全部栏目)'
+                              : (formData.visibleMenuIds || []).length === 0
+                                ? 'Chưa tích mục nào: dùng quyền theo phòng ban ở trang Phân quyền menu. (未勾选：按部门菜单权限)'
+                                : `Người này chỉ thấy ${(formData.visibleMenuIds || []).length} mục đã tích. (仅显示已勾选栏目)`}
+                          </p>
+                        </div>
+                        {formData.role !== 'admin' && (
+                          <div className="flex gap-3 text-xs">
+                            <button type="button" onClick={() => setFormData(prev => ({ ...prev, visibleMenuIds: MENU_ITEMS.map(m => m.id) }))} className="text-[#1d6ae5] hover:underline">
+                              Chọn tất cả (全选)
+                            </button>
+                            <button type="button" onClick={() => setFormData(prev => ({ ...prev, visibleMenuIds: [] }))} className="text-gray-500 hover:underline">
+                              Bỏ chọn (清除)
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {MENU_ITEMS.map(menu => {
+                          const checked = formData.role === 'admin' || (formData.visibleMenuIds || []).includes(menu.id);
+                          return (
+                            <label
+                              key={menu.id}
+                              className={`flex items-center gap-2 text-sm rounded px-2 py-1.5 border ${
+                                checked ? 'bg-white border-[#1d6ae5]/40' : 'bg-white/60 border-transparent'
+                              } ${formData.role === 'admin' ? 'opacity-60' : 'cursor-pointer hover:bg-white'}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={formData.role === 'admin'}
+                                onChange={() => toggleVisibleMenu(menu.id)}
+                              />
+                              <span>{menu.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     {/* Hiển thị thông báo nếu là Đối tác */}
                     {formData.department === 'Đối tác' && (
                       <div className="col-span-2">
@@ -546,12 +594,13 @@ export const Personnel: React.FC = () => {
                     <th className="px-6 py-3 border-r">Vị trí (职位)</th>
                     <th className="px-6 py-3 border-r">SĐT (电话)</th>
                     <th className="px-6 py-3 border-r">Lương cứng (固定工资)</th>
+                    <th className="px-6 py-3 border-r">Quyền xem (访问权限)</th>
                     <th className="px-6 py-3 text-center">Thao tác (操作)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredPersonnel.length === 0 ? (
-                    <tr><td colSpan={7} className="py-8 text-center text-gray-400">Chưa có nhân sự nào (暂无人员)</td></tr>
+                    <tr><td colSpan={8} className="py-8 text-center text-gray-400">Chưa có nhân sự nào (暂无人员)</td></tr>
                   ) : (
                     filteredPersonnel.map((person) => (
                       <tr key={person.id} className="border-b hover:bg-gray-50 group">
@@ -573,6 +622,20 @@ export const Personnel: React.FC = () => {
                         <td className="px-6 py-4 border-r font-mono text-gray-600">{person.phoneNumber}</td>
                         <td className="px-6 py-4 border-r font-bold text-green-600">
                           {person.baseSalary ? formatCurrency(person.baseSalary) : '-'}
+                        </td>
+                        <td className="px-6 py-4 border-r text-xs">
+                          {person.role === 'admin' ? (
+                            <span className="text-gray-500">Tất cả (全部)</span>
+                          ) : (person.visibleMenuIds || []).length ? (
+                            <span
+                              className="text-[#1d6ae5] font-medium"
+                              title={MENU_ITEMS.filter(m => person.visibleMenuIds!.includes(m.id)).map(m => m.label).join('\n')}
+                            >
+                              {(person.visibleMenuIds || []).filter(id => MENU_ITEMS.some(m => m.id === id)).length}/{MENU_ITEMS.length} mục (栏目)
+                            </span>
+                          ) : (
+                            <span className="text-gray-400">Theo phòng ban (按部门)</span>
+                          )}
                         </td>
                         <td className="px-6 py-4 text-center">
                           <div className="flex justify-center gap-1">

@@ -5,6 +5,12 @@ import { exportToExcel, importFromExcel } from '../utils/excelUtils';
 import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { LiveReport, Store, Personnel } from '../types';
 import { LiveReportModal } from '../components/LiveReportModal';
+
+// Giá vốn của phiên = Σ số lượng × giá vốn (chụp lại lúc nhập). null = phiên chưa nhập sản phẩm.
+const sessionCost = (r: LiveReport): number | null =>
+  r.items && r.items.length
+    ? r.items.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unitCost) || 0), 0)
+    : null;
 import { createLiveReport, updateLiveReport, deleteLiveReport } from '../services/dataService';
 import { isPartner, getPartnerId, isAdmin, getCurrentUserName, isRegularEmployee, isTrungKhong } from '../utils/permissionUtils';
 
@@ -358,6 +364,8 @@ export const LiveReportDetail: React.FC = () => {
                   'Chi phí QC': report.adCost,
                   'GPM': report.gpm || 0,
                   'ROI': report.adCost > 0 ? (Number(report.gmv) / Number(report.adCost)).toFixed(2) : '0',
+                  'Giá vốn': sessionCost(report) ?? '',
+                  'Lãi phiên': sessionCost(report) === null ? '' : Number(report.gmv) - (sessionCost(report) as number) - Number(report.adCost),
                   'Đơn hàng': report.orders || 0,
                   'Giá TB': report.averagePrice || 0,
                   'Tỉ lệ chuyển đổi': report.conversionRate ? Number(report.conversionRate).toFixed(2) + '%' : '',
@@ -689,7 +697,9 @@ export const LiveReportDetail: React.FC = () => {
             'Tổng GMV': report.totalGmv || 0,
             'Chi phí QC': report.adCost,
             'GPM': report.gpm || 0,
-            'ROI': report.adCost > 0 ? ((report.gmv - report.adCost) / report.adCost).toFixed(2) : '0',
+            'ROI': report.adCost > 0 ? (Number(report.gmv) / Number(report.adCost)).toFixed(2) : '0',
+            'Giá vốn': sessionCost(report) ?? '',
+            'Lãi phiên': sessionCost(report) === null ? '' : Number(report.gmv) - (sessionCost(report) as number) - Number(report.adCost),
             'Đơn hàng': report.orders || 0,
             'Giá TB': report.averagePrice || 0,
             'Tỉ lệ chuyển đổi': report.conversionRate ? Number(report.conversionRate).toFixed(2) + '%' : '',
@@ -800,7 +810,7 @@ export const LiveReportDetail: React.FC = () => {
       {/* Detailed Table */}
       <div className="bg-white rounded shadow-sm border border-gray-200 overflow-hidden">
         <div className="p-4 border-b border-gray-200 bg-gray-50">
-          <h3 className="text-lg font-bold text-gray-800">Bảng Chi Tiết (详细表格) ({filteredData.length} bản ghi (条记录))</h3>
+          <h3 className="text-lg font-bold text-gray-800"><span>Bảng Chi Tiết (详细表格)</span> <span className="text-sm font-normal text-gray-500">· {filteredData.length} <span>bản ghi (条记录)</span></span></h3>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-center">
@@ -818,6 +828,8 @@ export const LiveReportDetail: React.FC = () => {
                 <th className="px-3 py-2 border-r whitespace-nowrap text-red-200">CPQC (广告费)</th>
                 <th className="px-3 py-2 border-r whitespace-nowrap">GPM (每千次展示费用)</th>
                 <th className="px-3 py-2 border-r whitespace-nowrap">ROI (投资回报率)</th>
+                <th className="px-3 py-2 border-r whitespace-nowrap">Giá vốn (成本)</th>
+                <th className="px-3 py-2 border-r whitespace-nowrap">Lãi phiên (单场利润)</th>
                 <th className="px-3 py-2 border-r whitespace-nowrap">Đơn hàng (订单数)</th>
                 <th className="px-3 py-2 border-r whitespace-nowrap">Giá TB (平均价格)</th>
                 <th className="px-3 py-2 border-r whitespace-nowrap">Tỉ lệ chuyển đổi (%) (转化率)</th>
@@ -834,13 +846,15 @@ export const LiveReportDetail: React.FC = () => {
             </thead>
             <tbody>
               {filteredData.length === 0 ? (
-                <tr><td colSpan={24} className="py-8 text-gray-400">Chưa có dữ liệu (暂无数据)</td></tr>
+                <tr><td colSpan={26} className="py-8 text-gray-400">Chưa có dữ liệu (暂无数据)</td></tr>
               ) : (
                 filteredData.map((row) => {
                   const gmv = Number(row.gmv);
                   const ad = Number(row.adCost);
                   const profit = gmv - ad;
                   const roiVal = ad > 0 ? gmv / ad : 0;
+                  const cost = sessionCost(row);
+                  const sessionProfit = cost === null ? null : gmv - cost - ad;
                   const storeName = stores.find(s => s.id === row.channelId)?.name || MOCK_STORES.find(s => s.id === row.channelId)?.name || 'Unknown';
                   return (
                     <tr key={row.id} className="border-b hover:bg-gray-50">
@@ -868,6 +882,12 @@ export const LiveReportDetail: React.FC = () => {
                       <td className="px-3 py-2 border-r font-bold text-red-600 text-xs">{formatCurrency(ad)}</td>
                       <td className="px-3 py-2 border-r text-xs">{row.gpm ? formatCurrency(Number(row.gpm)) : '-'}</td>
                       <td className="px-3 py-2 border-r font-medium text-xs">{roiVal.toFixed(2)}</td>
+                      <td className="px-3 py-2 border-r text-xs" title={cost === null ? 'Chưa nhập sản phẩm đã bán' : undefined}>
+                        {cost === null ? <span className="text-gray-400">chưa nhập SP</span> : formatCurrency(cost)}
+                      </td>
+                      <td className={`px-3 py-2 border-r font-bold text-xs ${sessionProfit !== null && sessionProfit < 0 ? 'text-red-600' : 'text-gray-800'}`}>
+                        {sessionProfit === null ? <span className="text-gray-400 font-normal">—</span> : formatCurrency(sessionProfit)}
+                      </td>
                       <td className="px-3 py-2 border-r text-xs">{row.orders || '-'}</td>
                       <td className="px-3 py-2 border-r text-xs">{row.averagePrice ? formatCurrency(Number(row.averagePrice)) : '-'}</td>
                       <td className="px-3 py-2 border-r text-xs">{row.conversionRate ? Number(row.conversionRate).toFixed(2) + '%' : '-'}</td>

@@ -37,6 +37,27 @@ export interface LiveReport {
   salesPerson?: string; // Nhân viên sale
   callCount?: number; // Lần gọi
   status?: string; // Trạng thái
+  items?: SoldItem[]; // Sản phẩm đã bán trong phiên (để tính giá vốn)
+}
+
+// Sản phẩm trong danh mục, kèm giá vốn
+export interface Product {
+  id?: string;
+  name: string; // Tên sản phẩm
+  sku?: string; // Mã sản phẩm
+  costPrice: number; // Giá vốn / 1 sản phẩm
+  salePrice?: number; // Giá bán tham khảo
+  active?: boolean; // Còn bán hay không
+  updatedAt?: string;
+}
+
+// Một dòng sản phẩm đã bán trong phiên live.
+// unitCost được chụp lại lúc nhập để đổi giá vốn sau này không làm sai số liệu cũ.
+export interface SoldItem {
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitCost: number;
 }
 
 export interface Personnel {
@@ -53,7 +74,8 @@ export interface Personnel {
   monthlySalary?: Record<string, number>; // Lương cứng theo từng tháng (key: YYYY-MM, value: lương)
   monthlyKPI?: Record<string, number>; // KPI theo từng tháng (key: YYYY-MM, value: KPI target)
   weeklyKPI?: Record<string, number>; // KPI theo từng tuần (key: YYYY-WW, value: KPI target)
-  allowedMenuIds?: string[]; // Danh sách menu items mà nhân sự này có thể xem (override menu-level permissions)
+  allowedMenuIds?: string[]; // (cũ) danh sách menu từ giao diện trước đây – không còn được dùng để phân quyền
+  visibleMenuIds?: string[]; // Các mục người này được xem, tích ở trang Nhân sự (rỗng = theo Phân quyền menu)
 }
 
 export interface KPIAssignment {
@@ -180,4 +202,34 @@ export interface MenuPermission {
   menuId: string; // ID của menu item
   allowedRoles: UserRole[]; // Danh sách role được phép truy cập
   allowedDepartments?: string[]; // Danh sách phòng ban được phép truy cập (cho employee)
+}
+
+// --- Team BD: hợp tác KOL/KOC ---
+export type KolStatus = 'contacted' | 'sample_sent' | 'video_posted' | 'has_orders' | 'rejected';
+export type CollabType = 'video' | 'live' | 'video_live';
+
+export interface KolCollab {
+  id?: string;
+  staffName: string; // Nhân viên BD phụ trách
+  creatorId: string; // ID KOC/KOL (TikTok @id)
+  creatorName: string; // Tên KOC/KOL
+  creatorType?: 'KOL' | 'KOC';
+  contactMethod?: string; // Zalo / TikTok / Điện thoại / Email / Khác
+  contactInfo?: string; // SĐT, link, email...
+  storeId?: string; // Cửa hàng
+  productName?: string; // Sản phẩm
+  status: KolStatus;
+  needsNegotiation?: boolean; // Cần thương lượng
+  price?: number; // Giá đàm phán (booking)
+  commissionRate?: number; // Hoa hồng (%)
+  creatorRequests?: string; // Yêu cầu của KOC/KOL
+  collabType?: CollabType; // Hình thức hợp tác
+  contentLink?: string; // Link video / live
+  orders?: number; // Số đơn từ KOC/KOL
+  gmv?: number; // Doanh thu từ KOC/KOL
+  nextAction?: string; // Việc cần làm tiếp
+  nextActionDate?: string; // Hạn (YYYY-MM-DD)
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }

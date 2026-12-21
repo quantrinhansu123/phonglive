@@ -450,10 +450,12 @@ export const CPQC: React.FC = () => {
         <div className="bg-white p-4 rounded shadow-sm border-l-4 border-green-500">
           <p className="text-xs text-gray-500 uppercase font-bold">ROI Trung Bình (平均ROI)</p>
           <p className="text-xl font-bold text-green-600 mt-1">
-            {currentData.length > 0 
-              ? (currentData.reduce((sum, item) => sum + item.roi, 0) / currentData.length).toFixed(2)
-              : '0'
-            }
+            {(() => {
+              // Weighted ROI: total GMV / total ad cost (not the average of each row's ROI)
+              const totalAd = currentData.reduce((sum, item: any) => sum + (Number(item.adCost ?? item.totalAdCost) || 0), 0);
+              const totalGmv = currentData.reduce((sum, item: any) => sum + (Number(item.gmv ?? item.totalGMV) || 0), 0);
+              return totalAd > 0 ? (totalGmv / totalAd).toFixed(2) : '0';
+            })()}
           </p>
           <p className="text-xs text-gray-400 mt-1">= GMV / CPQC</p>
         </div>

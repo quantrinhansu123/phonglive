@@ -1,4 +1,4 @@
-import { HostRevenue, VideoConfigItem, Store, AdShiftData, VideoMetric, LiveReport, Personnel, Partner, MenuPermission } from '../types';
+import { HostRevenue, VideoConfigItem, Store, AdShiftData, VideoMetric, LiveReport, Personnel, Partner, MenuPermission, Product, KolCollab } from '../types';
 
 const FIREBASE_URL = 'https://phonglive-26d30-default-rtdb.asia-southeast1.firebasedatabase.app';
 
@@ -557,4 +557,152 @@ export const saveMenuPermissionsToFirebase = async (permissions: MenuPermission[
     localStorage.setItem('menuPermissions', JSON.stringify(permissions));
     throw error; // Re-throw để permissionUtils có thể xử lý
   }
+};
+
+// --- PRODUCTS (Danh mục sản phẩm & giá vốn) ---
+
+export const fetchProducts = async (): Promise<Product[]> => {
+  const response = await fetch(`${FIREBASE_URL}/products.json`);
+  if (!response.ok) throw new Error('Không tải được danh mục sản phẩm');
+  const data = await response.json();
+  if (!data) return [];
+  return Object.keys(data)
+    .map(key => ({ ...data[key], id: key }))
+    .sort((a: Product, b: Product) => a.name.localeCompare(b.name, 'vi'));
+};
+
+export const createProduct = async (product: Omit<Product, 'id'>) => {
+  const response = await fetch(`${FIREBASE_URL}/products.json`, {
+    method: 'POST',
+    body: JSON.stringify({ ...product, updatedAt: new Date().toISOString() }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!response.ok) throw new Error('Không lưu được sản phẩm');
+  return await response.json();
+};
+
+export const updateProduct = async (id: string, product: Partial<Product>) => {
+  const { id: _omit, ...rest } = product as Product;
+  const response = await fetch(`${FIREBASE_URL}/products/${id}.json`, {
+    method: 'PATCH',
+    body: JSON.stringify({ ...rest, updatedAt: new Date().toISOString() }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!response.ok) throw new Error('Không cập nhật được sản phẩm');
+  return await response.json();
+};
+
+export const deleteProduct = async (id: string) => {
+  const response = await fetch(`${FIREBASE_URL}/products/${id}.json`, { method: 'DELETE' });
+  if (!response.ok) throw new Error('Không xóa được sản phẩm');
+};
+
+
+// --- TEAM BD: KOL/KOC collaborations ---
+
+export const fetchKolCollabs = async (): Promise<KolCollab[]> => {
+  const response = await fetch(`${FIREBASE_URL}/kol_collabs.json`);
+  if (!response.ok) throw new Error('Không tải được dữ liệu KOL/KOC');
+  const data = await response.json();
+  if (!data) return [];
+  return Object.keys(data).map(key => ({ ...data[key], id: key }));
+};
+
+export const createKolCollab = async (item: Omit<KolCollab, 'id'>) => {
+  const now = new Date().toISOString();
+  const response = await fetch(`${FIREBASE_URL}/kol_collabs.json`, {
+    method: 'POST',
+    body: JSON.stringify({ ...item, createdAt: now, updatedAt: now }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!response.ok) throw new Error('Không lưu được');
+  return await response.json();
+};
+
+export const updateKolCollab = async (id: string, item: Partial<KolCollab>) => {
+  const { id: _omit, ...rest } = item as KolCollab;
+  const response = await fetch(`${FIREBASE_URL}/kol_collabs/${id}.json`, {
+    method: 'PATCH',
+    body: JSON.stringify({ ...rest, updatedAt: new Date().toISOString() }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!response.ok) throw new Error('Không cập nhật được');
+  return await response.json();
+};
+
+export const deleteKolCollab = async (id: string) => {
+  const response = await fetch(`${FIREBASE_URL}/kol_collabs/${id}.json`, { method: 'DELETE' });
+  if (!response.ok) throw new Error('Không xóa được');
+};
+
+// --- PERFORMANCE REVIEWS (điểm hiệu suất quản lý chấm, theo tháng) ---
+// Stored at performance_reviews/{YYYY-MM}_{personId}
+
+export const fetchPerformanceReviews = async (month: string): Promise<Record<string, any>> => {
+  const response = await fetch(`${FIREBASE_URL}/performance_reviews.json`);
+  if (!response.ok) throw new Error('Không tải được điểm hiệu suất');
+  const data = (await response.json()) || {};
+  const out: Record<string, any> = {};
+  Object.values(data).forEach((r: any) => {
+    if (r && r.month === month && r.personId) out[r.personId] = r;
+  });
+  return out;
+};
+
+export const savePerformanceReview = async (review: { month: string; personId: string } & Record<string, any>) => {
+  const key = `${review.month}_${review.personId}`.replace(/[.#$\[\]/]/g, '_');
+  const response = await fetch(`${FIREBASE_URL}/performance_reviews/${key}.json`, {
+    method: 'PUT',
+    body: JSON.stringify({ ...review, updatedAt: new Date().toISOString() }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!response.ok) throw new Error('Không lưu được điểm hiệu suất');
+  return await response.json();
+};
+
+// --- SHOP DATA uploaded from TikTok Shop files (orders, affiliate videos) ---
+// shop_orders/{YYYY-MM}/{storeId}/{orderId_skuId}   (no buyer data)
+// affiliate_videos/{YYYY-MM}/{storeId}/{period_videoId_productId}
+// shop_products/{skuId} = product name
+// shop_uploads/{id} = upload history
+
+const patchInChunks = async (path: string, records: Record<string, unknown>, size = 2500) => {
+  const keys = Object.keys(records);
+  for (let i = 0; i < keys.length; i += size) {
+    const part: Record<string, unknown> = {};
+    keys.slice(i, i + size).forEach(k => (part[k] = records[k]));
+    const res = await fetch(`${FIREBASE_URL}/${path}.json`, {
+      method: 'PATCH',
+      body: JSON.stringify(part),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (!res.ok) throw new Error('Lưu dữ liệu không thành công');
+  }
+};
+
+export const saveShopOrders = (month: string, storeId: string, lines: Record<string, unknown>) =>
+  patchInChunks(`shop_orders/${month}/${storeId}`, lines);
+export const saveShopProducts = (products: Record<string, string>) => patchInChunks('shop_products', products, 5000);
+export const saveAffiliateVideos = (month: string, storeId: string, videos: Record<string, unknown>) =>
+  patchInChunks(`affiliate_videos/${month}/${storeId}`, videos);
+
+const getJson = async (path: string) => {
+  const res = await fetch(`${FIREBASE_URL}/${path}.json`);
+  if (!res.ok) throw new Error('Không tải được dữ liệu');
+  return (await res.json()) || {};
+};
+export const fetchShopOrders = (month: string): Promise<Record<string, Record<string, any>>> => getJson(`shop_orders/${month}`);
+export const fetchAffiliateVideos = (month: string): Promise<Record<string, Record<string, any>>> => getJson(`affiliate_videos/${month}`);
+export const fetchShopProducts = (): Promise<Record<string, string>> => getJson('shop_products');
+
+export const logShopUpload = async (entry: Record<string, unknown>) => {
+  await fetch(`${FIREBASE_URL}/shop_uploads.json`, {
+    method: 'POST',
+    body: JSON.stringify({ ...entry, at: new Date().toISOString() }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+export const fetchShopUploads = async (): Promise<any[]> => {
+  const d = await getJson('shop_uploads');
+  return Object.keys(d).map(k => ({ ...d[k], id: k })).sort((a, b) => (b.at || '').localeCompare(a.at || ''));
 };

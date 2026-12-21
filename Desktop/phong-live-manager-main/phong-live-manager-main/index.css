@@ -1,4 +1,6 @@
 body {
-  font-family: 'Inter', sans-serif;
-  background-color: #f8fafc;
+  font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif;
+  background-color: #f4f7fc;
+  color: #1e293b;
+  -webkit-font-smoothing: antialiased;
 }

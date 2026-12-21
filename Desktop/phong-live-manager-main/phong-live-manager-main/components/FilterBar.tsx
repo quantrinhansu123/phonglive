@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { TimeRangeSelect } from './TimeRangeSelect';
+import { MultiSelectDropdown } from './MultiSelectDropdown';
 
 export interface FilterField {
   key: string;
@@ -65,100 +67,6 @@ export const FilterBar: React.FC<FilterBarProps> = ({
     e.target.value = '';
   };
 
-  // Quick date filters
-  const defaultQuickFilters: QuickDateFilter[] = [
-    {
-      label: 'Hôm nay (今天)',
-      getDateRange: () => {
-        const today = new Date();
-        const dateStr = today.toISOString().split('T')[0];
-        return { from: dateStr, to: dateStr };
-      },
-    },
-    {
-      label: 'Hôm qua (昨天)',
-      getDateRange: () => {
-        const yesterday = new Date();
-        yesterday.setDate(yesterday.getDate() - 1);
-        const dateStr = yesterday.toISOString().split('T')[0];
-        return { from: dateStr, to: dateStr };
-      },
-    },
-    {
-      label: 'Tuần này (本周)',
-      getDateRange: () => {
-        const today = new Date();
-        const dayOfWeek = today.getDay();
-        const diff = today.getDate() - dayOfWeek + (dayOfWeek === 0 ? -6 : 1);
-        const weekStart = new Date(today.setDate(diff));
-        const weekEnd = new Date(weekStart);
-        weekEnd.setDate(weekEnd.getDate() + 6);
-        return {
-          from: weekStart.toISOString().split('T')[0],
-          to: weekEnd.toISOString().split('T')[0],
-        };
-      },
-    },
-    {
-      label: 'Tuần trước (上周)',
-      getDateRange: () => {
-        const today = new Date();
-        const dayOfWeek = today.getDay();
-        const diff = today.getDate() - dayOfWeek + (dayOfWeek === 0 ? -6 : 1);
-        const weekStart = new Date(today.setDate(diff - 7));
-        const weekEnd = new Date(weekStart);
-        weekEnd.setDate(weekEnd.getDate() + 6);
-        return {
-          from: weekStart.toISOString().split('T')[0],
-          to: weekEnd.toISOString().split('T')[0],
-        };
-      },
-    },
-    {
-      label: 'Tháng này (本月)',
-      getDateRange: () => {
-        const today = new Date();
-        const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
-        const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-        return {
-          from: firstDay.toISOString().split('T')[0],
-          to: lastDay.toISOString().split('T')[0],
-        };
-      },
-    },
-    {
-      label: 'Tháng trước (上月)',
-      getDateRange: () => {
-        const today = new Date();
-        const firstDay = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-        const lastDay = new Date(today.getFullYear(), today.getMonth(), 0);
-        return {
-          from: firstDay.toISOString().split('T')[0],
-          to: lastDay.toISOString().split('T')[0],
-        };
-      },
-    },
-    {
-      label: '30 ngày qua (过去30天)',
-      getDateRange: () => {
-        const today = new Date();
-        const thirtyDaysAgo = new Date();
-        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-        return {
-          from: thirtyDaysAgo.toISOString().split('T')[0],
-          to: today.toISOString().split('T')[0],
-        };
-      },
-    },
-  ];
-
-  const allQuickFilters = [...defaultQuickFilters, ...quickDateFilters];
-
-  const handleQuickDateClick = (filter: QuickDateFilter) => {
-    const range = filter.getDateRange();
-    onQuickDateSelect(range.from, range.to);
-  };
-
   const handleCheckboxChange = (field: string, value: string, checked: boolean) => {
     const currentValues = selectedFilters[field] || [];
     if (checked) {
@@ -186,7 +94,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
             <label className="text-xs text-gray-600 mb-1 block">Tìm kiếm (搜索):</label>
             <input
               type="text"
-              placeholder="Tìm kiếm tổng..."
+              placeholder="Tìm kiếm… (搜索…)"
               value={searchText}
               onChange={handleSearch}
               className="w-full border border-gray-300 rounded px-3 py-2 text-sm focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy"
@@ -271,51 +179,17 @@ export const FilterBar: React.FC<FilterBarProps> = ({
             </div>
           )}
 
-          {/* Quick Date Filter Dropdown */}
-          <div className="min-w-[180px]">
-            <label className="text-xs text-gray-600 mb-1 block">Lọc nhanh (快速筛选):</label>
-            <select
-              value=""
-              onChange={(e) => {
-                const selectedIndex = e.target.selectedIndex;
-                if (selectedIndex > 0) {
-                  const filter = allQuickFilters[selectedIndex - 1];
-                  handleQuickDateClick(filter);
-                }
-                e.target.value = '';
-              }}
-              className="w-full border border-gray-300 rounded px-3 py-2 text-sm focus:outline-none focus:border-brand-navy bg-white"
-            >
-              <option value="">Chọn thời gian...</option>
-              {allQuickFilters.map((filter, index) => (
-                <option key={index} value={filter.label}>
-                  {filter.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Date From */}
-          <div className="min-w-[140px]">
-            <label className="text-xs text-gray-600 mb-1 block">Từ ngày (从日期):</label>
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => onDateFromChange(e.target.value)}
-              className="w-full border border-gray-300 rounded px-2 py-2 text-sm focus:outline-none focus:border-brand-navy"
-            />
-          </div>
-
-          {/* Date To */}
-          <div className="min-w-[140px]">
-            <label className="text-xs text-gray-600 mb-1 block">Đến ngày (至日期):</label>
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => onDateToChange(e.target.value)}
-              className="w-full border border-gray-300 rounded px-2 py-2 text-sm focus:outline-none focus:border-brand-navy"
-            />
-          </div>
+          {/* Thời gian: một ô thả xuống */}
+          <TimeRangeSelect
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            extra={quickDateFilters}
+            onChange={(from, to) => {
+              onDateFromChange(from);
+              onDateToChange(to);
+              onQuickDateSelect(from, to);
+            }}
+          />
 
           {/* Action Buttons */}
           <div className="flex gap-2">
@@ -362,7 +236,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
         <div className="flex-1 min-w-[200px]">
           <input
             type="text"
-            placeholder="Tìm kiếm tổng (tất cả các giá trị trong bảng)... (搜索全部 (表格中的所有值)...)"
+            placeholder="Tìm kiếm trong bảng… (在表格中搜索…)"
             value={searchText}
             onChange={handleSearch}
             className="w-full border border-gray-300 rounded px-3 py-2 text-sm focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy"
@@ -415,83 +289,31 @@ export const FilterBar: React.FC<FilterBarProps> = ({
         </div>
 
         {showFilters && (
-          <div className="space-y-4">
-            {/* Bộ lọc thời gian */}
-            <div className="bg-gray-50 p-3 rounded border border-gray-200">
-              <h4 className="text-xs font-bold text-gray-700 mb-2 uppercase">Lọc theo thời gian (按时间筛选)</h4>
-              <div className="space-y-2">
-                {/* Lọc nhanh */}
-                <div>
-                  <label className="text-xs text-gray-600 mb-1 block">Lọc nhanh: (快速筛选:)</label>
-                  <div className="flex flex-wrap gap-2">
-                    {allQuickFilters.map((filter, index) => (
-                      <button
-                        key={index}
-                        onClick={() => handleQuickDateClick(filter)}
-                        className="px-3 py-1 text-xs bg-white border border-gray-300 rounded hover:bg-gray-50 hover:border-brand-navy transition"
-                      >
-                        {filter.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {/* Từ ngày đến ngày */}
-                <div className="flex gap-2 items-end">
-                  <div className="flex-1">
-                    <label className="text-xs text-gray-600 mb-1 block">Từ ngày: (从日期:)</label>
-                    <input
-                      type="date"
-                      value={dateFrom}
-                      onChange={(e) => onDateFromChange(e.target.value)}
-                      className="w-full border border-gray-300 rounded px-2 py-1 text-sm focus:outline-none focus:border-brand-navy"
-                    />
-                  </div>
-                  <div className="flex-1">
-                    <label className="text-xs text-gray-600 mb-1 block">Đến ngày: (至日期:)</label>
-                    <input
-                      type="date"
-                      value={dateTo}
-                      onChange={(e) => onDateToChange(e.target.value)}
-                      className="w-full border border-gray-300 rounded px-2 py-1 text-sm focus:outline-none focus:border-brand-navy"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
+          <div className="flex flex-wrap items-end gap-3">
+            {/* Thời gian: một ô thả xuống */}
+            <TimeRangeSelect
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              extra={quickDateFilters}
+              onChange={(from, to) => {
+                onDateFromChange(from);
+                onDateToChange(to);
+                onQuickDateSelect(from, to);
+              }}
+            />
 
-            {/* Bộ lọc theo các trường */}
-            {filterFields.length > 0 && (
-              <div className="bg-gray-50 p-3 rounded border border-gray-200">
-                <h4 className="text-xs font-bold text-gray-700 mb-2 uppercase">Lọc theo trường (按字段筛选)</h4>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {filterFields.map((field) => (
-                    <div key={field.key}>
-                      <label className="text-xs font-medium text-gray-700 mb-2 block">
-                        {field.label}:
-                      </label>
-                      {(field.type === 'checkbox' || field.type === 'select') && field.options ? (
-                        <select
-                          multiple
-                          value={selectedFilters[field.key] || []}
-                          onChange={(e) => {
-                            const values = Array.from(e.target.selectedOptions, (option) => option.value);
-                            onFilterChange(field.key, values);
-                          }}
-                          className="w-full border border-gray-300 rounded px-2 py-2 text-sm focus:outline-none focus:border-brand-navy bg-white"
-                          size={Math.min(field.options.length, 6)}
-                        >
-                          {field.options.map((option) => (
-                            <option key={option.value} value={option.value}>
-                              {option.label}
-                            </option>
-                          ))}
-                        </select>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            {/* Bộ lọc theo các trường: mỗi trường một ô thả xuống */}
+            {filterFields
+              .filter(f => (f.type === 'checkbox' || f.type === 'select') && f.options)
+              .map(field => (
+                <MultiSelectDropdown
+                  key={field.key}
+                  label={field.label}
+                  options={field.options || []}
+                  selected={selectedFilters[field.key] || []}
+                  onChange={values => onFilterChange(field.key, values)}
+                />
+              ))}
           </div>
         )}
       </div>

@@ -167,9 +167,8 @@ export const StoreOverviewPage: React.FC = () => {
   const totalAdCost = storeOverviews.reduce((sum, s) => sum + s.totalAdCost, 0);
   const totalOrders = storeOverviews.reduce((sum, s) => sum + s.totalOrders, 0);
   const totalViews = storeOverviews.reduce((sum, s) => sum + s.totalViews, 0);
-  const avgROI = storeOverviews.length > 0 
-    ? storeOverviews.reduce((sum, s) => sum + s.roi, 0) / storeOverviews.length 
-    : 0;
+  // Weighted ROI: total GMV / total ad cost (not the average of each store's ROI)
+  const avgROI = totalAdCost > 0 ? totalGMV / totalAdCost : 0;
 
   const COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4'];
 
