@@ -15,7 +15,6 @@ import {
 import { KolCollab, LiveReport, Store } from '../types';
 import { formatCurrency } from '../utils/formatUtils';
 import { pick, useLang } from '../utils/i18n';
-import { isAdmin } from '../utils/permissionUtils';
 import {
   AffiliateVideo,
   byMonth,
@@ -61,7 +60,6 @@ type Upload = { kind: 'orders' | 'videos'; file: File | null; storeId: string; f
 export const MonthlySummary: React.FC = () => {
   const lang = useLang();
   const T = (vi: string, zh: string) => pick(lang, vi, zh);
-  const admin = isAdmin();
   const money = (v: number) => formatCurrency(v);
   const short = (v: number) => {
     const a = Math.abs(v);
@@ -532,7 +530,8 @@ export const MonthlySummary: React.FC = () => {
               </option>
             ))}
           </select>
-          {admin && (
+          {/* Anyone given the "Tổng kết tháng" menu can upload the weekly files. */}
+          {(
             <>
               <button onClick={() => openUpload('orders')} className="rounded-md px-3 py-2 text-sm bg-[#1d6ae5] text-white hover:bg-[#1659c4]">
                 ⬆ {T('File đơn hàng', '订单文件')}
