@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
-import { fetchAffiliateVideos, fetchShopSummary } from '../services/dataService';
+import { fetchAffiliateVideos, fetchShopOrders, fetchShopSummary, fetchShopUploads, saveShopSummary } from '../services/dataService';
 import { KolCollab, LiveReport, Personnel, VideoMetric } from '../types';
 import { computeDuplicates, reportDay } from '../pages/BDKol';
 import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { pick, useLang } from '../utils/i18n';
-import type { AffiliateVideo } from '../utils/shopImport';
+import type { AffiliateVideo, ShopOrderLine } from '../utils/shopImport';
+import { summarizeLines } from '../utils/shopSummary';
 
 /*
  * Dashboard in three parts for one month:
@@ -24,7 +25,7 @@ const prevMonth = (m: string) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 };
 
-const COLORS = { live: '#1d6ae5', aff: '#f59e0b', video: '#10b981' };
+const COLORS = { live: '#1d6ae5', aff: '#f59e0b', video: '#10b981', card: '#8b5cf6' };
 
 interface Props {
   month: string;
@@ -34,11 +35,12 @@ interface Props {
   personnel: Personnel[];
   selectedStore: string;
   showCompany: boolean; // admin: whole company; others only see their own live sessions
+  onMonthChange?: (m: string) => void;
 }
 
 type Source = { live: number; aff: number; video: number };
 
-export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, personnel, selectedStore, showCompany }) => {
+export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, personnel, selectedStore, showCompany, onMonthChange }) => {
   const lang = useLang();
   const T = (vi: string, zh: string) => pick(lang, vi, zh);
   const sm = (v: number) => {
@@ -53,13 +55,53 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
   const [shop, setShop] = useState<Record<string, Record<string, any>>>({});
   const [showAll, setShowAll] = useState(false);
 
+  const [uploads, setUploads] = useState<any[] | null>(null);
+  const [busy, setBusy] = useState('');
   useEffect(() => {
-    if (!showCompany) return;
+    if (showCompany) fetchShopUploads().then(setUploads).catch(() => setUploads([]));
+  }, [showCompany]);
+
+  useEffect(() => {
+    if (!showCompany || uploads === null) return;
+    let stop = false;
     [month, prevMonth(month)].forEach(m => {
       if (aff[m] === undefined) fetchAffiliateVideos(m).then(d => setAff(x => ({ ...x, [m]: d as any }))).catch(() => setAff(x => ({ ...x, [m]: {} })));
-      if (shop[m] === undefined) fetchShopSummary(m).then(d => setShop(x => ({ ...x, [m]: d as any }))).catch(() => setShop(x => ({ ...x, [m]: {} })));
     });
-  }, [month, showCompany]);
+    (async () => {
+      for (const m of [month, prevMonth(month)]) {
+        if (stop) return;
+        let sum: Record<string, any> = shop[m] || (await fetchShopSummary(m).catch(() => ({})));
+        if (stop) return;
+        setShop(x => ({ ...x, [m]: sum }));
+        // Order files uploaded for this month whose totals are not built yet (older uploads): build them once.
+        const need = new Set<string>();
+        uploads.forEach(u => {
+          if (u.kind !== 'orders' || !u.storeId) return;
+          if ((u.from || '').slice(0, 7) === m || (u.to || '').slice(0, 7) === m) need.add(u.storeId);
+        });
+        for (const sid of need) {
+          if (stop) return;
+          if (sum[sid]) continue;
+          setBusy(T('Đang tổng hợp file đơn hàng (chỉ lần đầu)…', '正在汇总订单文件（仅首次）…'));
+          try {
+            const o = await fetchShopOrders(m, sid);
+            const list = Object.values(o[sid] || {}) as ShopOrderLine[];
+            if (!list.length) continue;
+            const one = summarizeLines(list);
+            saveShopSummary(m, sid, one).catch(() => {});
+            sum = { ...sum, [sid]: one };
+            if (!stop) setShop(x => ({ ...x, [m]: sum }));
+          } catch {
+            /* skip this store */
+          }
+        }
+      }
+      if (!stop) setBusy('');
+    })();
+    return () => {
+      stop = true;
+    };
+  }, [month, showCompany, uploads]);
 
   const storeOk = (id?: string) => selectedStore === 'all' || id === selectedStore;
 
@@ -80,7 +122,8 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
   }, [kols]);
 
   // maxDay: for the running month, last month is compared on the same number of days.
-  const compute = (m: string, maxDay = 31) => {
+  const compute = (m: string, maxDay = 31, skip: Set<string> = new Set()) => {
+    const storeOk = (id?: string) => (selectedStore === 'all' || id === selectedStore) && !(id && skip.has(id));
     const inM = (d?: string) => (d || '').slice(0, 7) === m && Number((d || '').slice(8, 10) || 1) <= maxDay;
     const people: Record<string, { live: number; aff: number; video: number; sessions: number; kocs: Set<string>; clips: number }> = {};
     const add = (name: string) => (people[name || '—'] ||= { live: 0, aff: 0, video: 0, sessions: 0, kocs: new Set(), clips: 0 });
@@ -145,21 +188,109 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
     [month, reports, kols, videos, aff, owners, selectedStore]
   );
 
-  const total = cur.src.live + cur.src.aff + cur.src.video;
-  const prevTotal = prev.src.live + prev.src.aff + prev.src.video;
-  const sources = [
-    { key: 'live' as const, vi: 'Live', zh: '直播', color: COLORS.live, value: cur.src.live, prev: prev.src.live, note: T('Báo cáo phiên live', '直播报告') },
-    {
-      key: 'aff' as const,
-      vi: 'Affiliate (KOC)',
-      zh: '达人带货',
-      color: COLORS.aff,
-      value: cur.src.aff,
-      prev: prev.src.aff,
-      note: cur.withFile ? T(`File affiliate ${cur.withFile} cửa hàng`, `${cur.withFile} 个店铺的达人文件`) : T('Chưa có file, theo số Team BD nhập', '无文件，按BD录入'),
-    },
-    { key: 'video' as const, vi: 'Video', zh: '视频', color: COLORS.video, value: cur.src.video, prev: prev.src.video, note: T('Doanh số video (Quản lý Video)', '视频销售额') },
-  ].map(s => ({ ...s, pct: total > 0 ? (s.value / total) * 100 : 0 }));
+  /* Revenue by source.
+   * When the store order files of the month are uploaded, they are the total (every order of the shop):
+   *   Affiliate = KOC revenue in the affiliate file; Live, Video and Product card = the shop's own part of
+   *   each channel (channel total minus what KOCs sold through that channel).
+   * Without order files the total is what staff reported: live sessions + affiliate + videos. */
+  const fromFiles = (m: string) => {
+    const sums = shop[m] || {};
+    const ids = Object.keys(sums).filter(sid => storeOk(sid) && sums[sid]);
+    if (!ids.length) return null;
+    const t = { gross: 0, net: 0, cancel: 0, refund: 0, orders: 0, live: 0, video: 0, card: 0 };
+    ids.forEach(sid => {
+      const v = sums[sid];
+      t.gross += num(v.gross);
+      t.net += num(v.net);
+      t.cancel += num(v.cancel);
+      t.refund += num(v.refund);
+      t.orders += num(v.orders);
+      t.live += num(v.ch?.live?.gross);
+      t.video += num(v.ch?.video?.gross);
+      t.card += num(v.ch?.card?.gross) + num(v.ch?.other?.gross);
+    });
+    // KOC revenue split by channel, only for stores that have an order file
+    const k = { live: 0, video: 0, card: 0, total: 0 };
+    ids.forEach(sid => {
+      const recs = Object.values(aff[m]?.[sid] || {});
+      const useCreators = recs.some(v => v.kind === 'creator');
+      recs
+        .filter(v => (useCreators ? v.kind === 'creator' : v.kind !== 'creator'))
+        .forEach(v => {
+          if (v.kind === 'creator') {
+            k.live += num(v.lg);
+            k.video += num(v.vg);
+            k.card += num(v.cg);
+          } else k.video += num(v.gmv);
+        });
+    });
+    const own = {
+      live: Math.max(0, t.live - k.live),
+      video: Math.max(0, t.video - k.video),
+      card: Math.max(0, t.card - k.card),
+    };
+    const affV = Math.max(0, t.gross - own.live - own.video - own.card);
+    return { ...t, stores: ids.length, own, aff: affV };
+  };
+  const fileCur = useMemo(() => fromFiles(month), [shop, aff, month, selectedStore]);
+  const filePrev = useMemo(() => fromFiles(prevMonth(month)), [shop, aff, month, selectedStore]);
+  const mode: 'file' | 'staff' = fileCur ? 'file' : 'staff';
+  // Stores without an order file this month still count, from what staff reported for them.
+  const rest = useMemo(() => {
+    const ids = new Set(Object.keys(shop[month] || {}).filter(sid => shop[month]?.[sid]));
+    return compute(month, 31, ids);
+  }, [shop, month, reports, kols, videos, aff, owners, selectedStore]);
+  const restPrev = useMemo(() => {
+    const m = prevMonth(month);
+    const ids = new Set(Object.keys(shop[m] || {}).filter(sid => shop[m]?.[sid]));
+    return compute(m, month === nowYm ? new Date().getDate() : 31, ids);
+  }, [shop, month, reports, kols, videos, aff, owners, selectedStore]);
+  const restTotal = rest.src.live + rest.src.aff + rest.src.video;
+  const latestFileMonth = (uploads || [])
+    .filter(u => u.kind === 'orders')
+    .map(u => (u.to || '').slice(0, 7))
+    .filter(Boolean)
+    .sort()
+    .pop();
+  const hasAffFile = Object.keys(aff[month] || {}).some(sid => storeOk(sid) && Object.keys(aff[month]?.[sid] || {}).length > 0);
+
+  const total = mode === 'file' ? fileCur!.gross + restTotal : cur.src.live + cur.src.aff + cur.src.video;
+  const prevTotal =
+    mode === 'file'
+      ? filePrev
+        ? filePrev.gross + restPrev.src.live + restPrev.src.aff + restPrev.src.video
+        : 0
+      : prev.src.live + prev.src.aff + prev.src.video;
+  const sources = (
+    mode === 'file'
+      ? [
+          { key: 'live', vi: 'Live', zh: '直播', color: COLORS.live, value: fileCur!.own.live + rest.src.live, prev: filePrev ? filePrev.own.live + restPrev.src.live : 0, note: T('Kênh LIVE của shop (file đơn hàng)', '店铺直播渠道（订单文件）') },
+          {
+            key: 'aff',
+            vi: 'Affiliate (KOC)',
+            zh: '达人带货',
+            color: COLORS.aff,
+            value: fileCur!.aff + rest.src.aff,
+            prev: filePrev ? filePrev.aff + restPrev.src.aff : 0,
+            note: hasAffFile ? T('Theo file affiliate (KOC)', '按达人文件') : T('Chưa có file affiliate: đang gộp trong Video', '无达人文件：暂计入视频'),
+          },
+          { key: 'video', vi: 'Video', zh: '视频', color: COLORS.video, value: fileCur!.own.video + rest.src.video, prev: filePrev ? filePrev.own.video + restPrev.src.video : 0, note: T('Video kênh shop (file đơn hàng)', '店铺视频（订单文件）') },
+          { key: 'card', vi: 'Thẻ sản phẩm', zh: '商品卡', color: COLORS.card, value: fileCur!.own.card, prev: filePrev?.own.card || 0, note: T('Khách mua thẳng từ trang sản phẩm', '商品卡直接购买') },
+        ]
+      : [
+          { key: 'live', vi: 'Live', zh: '直播', color: COLORS.live, value: cur.src.live, prev: prev.src.live, note: T('Báo cáo phiên live', '直播报告') },
+          {
+            key: 'aff',
+            vi: 'Affiliate (KOC)',
+            zh: '达人带货',
+            color: COLORS.aff,
+            value: cur.src.aff,
+            prev: prev.src.aff,
+            note: cur.withFile ? T(`File affiliate ${cur.withFile} cửa hàng`, `${cur.withFile} 个店铺的达人文件`) : T('Chưa có file, theo số Team BD nhập', '无文件，按BD录入'),
+          },
+          { key: 'video', vi: 'Video', zh: '视频', color: COLORS.video, value: cur.src.video, prev: prev.src.video, note: T('Doanh số video (Quản lý Video)', '视频销售额') },
+        ]
+  ).map(s => ({ ...s, pct: total > 0 ? (s.value / total) * 100 : 0 }));
 
   const change = (a: number, b: number) => (b > 0 ? ((a - b) / b) * 100 : null);
   const Change: React.FC<{ a: number; b: number }> = ({ a, b }) => {
@@ -171,23 +302,6 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
       </span>
     );
   };
-
-  // Shop order file of the month (for cross-checking)
-  const shopSum = useMemo(() => {
-    const s = shop[month] || {};
-    let gross = 0;
-    let net = 0;
-    let cancel = 0;
-    let n = 0;
-    Object.entries(s).forEach(([sid, v]: [string, any]) => {
-      if (!storeOk(sid) || !v) return;
-      gross += num(v.gross);
-      net += num(v.net);
-      cancel += num(v.cancel);
-      n += 1;
-    });
-    return { gross, net, cancel, n };
-  }, [shop, month, selectedStore]);
 
   /* ---- Part 3: staff of the month ---- */
   const today = new Date();
@@ -246,7 +360,7 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
       {/* ===== 1. Total revenue ===== */}
       <div className={Card}>
         <H n={1} vi="Doanh thu tổng" zh="总销售额" />
-        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+        <div className={`grid grid-cols-1 sm:grid-cols-2 ${sources.length === 4 ? 'xl:grid-cols-5' : 'lg:grid-cols-4'} gap-4`}>
           <div className="rounded-lg bg-[#1d6ae5] text-white p-5">
             <p className="text-sm text-white/80">{T(`Tổng doanh thu ${monthName(month)}`, `${monthName(month)}总销售额`)}</p>
             <p className="text-3xl font-semibold tabular-nums mt-1">{sm(total)} ₫</p>
@@ -276,19 +390,28 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
             </div>
           ))}
         </div>
-        {showCompany && shopSum.n > 0 && (
-          <p className="text-xs text-slate-500 mt-3">
-            {T(
-              `Đối chiếu file đơn hàng (${shopSum.n} cửa hàng): tổng tiền hàng ${sm(shopSum.gross)} ₫, đã hủy ${sm(shopSum.cancel)} ₫, thực nhận ${sm(shopSum.net)} ₫.`,
-              `订单文件对照（${shopSum.n} 个店铺）：订单总额 ${sm(shopSum.gross)} ₫，取消 ${sm(shopSum.cancel)} ₫，实收 ${sm(shopSum.net)} ₫。`
-            )}
-          </p>
-        )}
+        <p className="text-xs text-slate-500 mt-3">
+          {mode === 'file'
+            ? T(
+                `Theo file đơn hàng ${fileCur!.stores} cửa hàng (Tổng kết tháng): ${fileCur!.orders.toLocaleString('vi-VN')} đơn · đã hủy ${sm(fileCur!.cancel)} ₫ · hoàn ${sm(fileCur!.refund)} ₫ · thực nhận ${sm(fileCur!.net)} ₫. Báo cáo live nhân viên nhập: ${sm(cur.src.live)} ₫.${restTotal > 0 ? ` Cộng thêm ${sm(restTotal)} ₫ theo báo cáo nhân viên của các cửa hàng chưa có file đơn hàng.` : ''}`,
+                `按 ${fileCur!.stores} 个店铺的订单文件（月度汇总）：${fileCur!.orders} 单 · 取消 ${sm(fileCur!.cancel)} ₫ · 退款 ${sm(fileCur!.refund)} ₫ · 实收 ${sm(fileCur!.net)} ₫。员工直播报告：${sm(cur.src.live)} ₫。${restTotal > 0 ? `另加无订单文件店铺的员工报告 ${sm(restTotal)} ₫。` : ''}`
+              )
+            : T(
+                `${monthName(month)} chưa có file đơn hàng, nên tổng đang tính theo báo cáo nhân viên (live + affiliate + video). Tải file đơn hàng ở Tổng kết tháng để có tổng doanh thu cửa hàng.`,
+                `${monthName(month)}尚无订单文件，总额暂按员工报告（直播+达人+视频）计算。请在月度汇总上传订单文件。`
+              )}
+          {mode === 'staff' && latestFileMonth && latestFileMonth !== month && onMonthChange && (
+            <button onClick={() => onMonthChange(latestFileMonth)} className="ml-2 text-[#1d6ae5] font-medium hover:underline">
+              {T(`Xem ${monthName(latestFileMonth)} (đã có file đơn hàng)`, `查看${monthName(latestFileMonth)}（已有订单文件）`)}
+            </button>
+          )}
+          {busy && <span className="ml-2 text-[#1d6ae5]">{busy}</span>}
+        </p>
       </div>
 
       {/* ===== 2. Share chart ===== */}
       <div className={Card}>
-        <H n={2} vi="Live, Affiliate, Video chiếm bao nhiêu %" zh="直播、达人、视频占比" />
+        <H n={2} vi="Mỗi nguồn chiếm bao nhiêu %" zh="各来源占比" />
         {total > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
             <div className="relative h-64">

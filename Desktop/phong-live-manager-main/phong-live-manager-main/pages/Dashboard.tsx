@@ -719,6 +719,7 @@ export const Dashboard: React.FC = () => {
         personnel={personnel}
         selectedStore={selectedStore}
         showCompany={isAdmin()}
+        onMonthChange={setMonth}
       />
 
       <div className="flex justify-center">
