@@ -38,6 +38,7 @@ const ProtectedLayout: React.FC = () => {
   const user = localStorage.getItem('currentUser');
   const location = useLocation();
   const access = useMenuAccess();
+  const [menuOpen, setMenuOpen] = React.useState(false);
   if (!user) {
     return <Navigate to="/login" replace />;
   }
@@ -59,8 +60,16 @@ const ProtectedLayout: React.FC = () => {
 
   return (
     <div className="flex bg-gray-50 min-h-screen">
-      <Sidebar />
-      <main className="flex-1 ml-64 min-w-0">{content}</main>
+      <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
+      <div className="flex-1 lg:ml-64 min-w-0 flex flex-col">
+        <header className="lg:hidden sticky top-0 z-30 h-12 bg-[#1d6ae5] text-white flex items-center px-2 shadow-sm">
+          <button onClick={() => setMenuOpen(true)} className="p-2 rounded hover:bg-white/10" aria-label="Menu">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+          </button>
+          <span className="ml-1 font-semibold tracking-[0.1em] uppercase text-sm">KIMEX</span>
+        </header>
+        <main className="flex-1 min-w-0">{content}</main>
+      </div>
     </div>
   );
 };

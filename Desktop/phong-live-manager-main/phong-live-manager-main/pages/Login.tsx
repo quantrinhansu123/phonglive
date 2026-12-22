@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { fetchPersonnel } from '../services/dataService';
+import { InstallAppButton } from '../components/InstallAppButton';
 import { APP_NAME, Lang, setLang, useLang } from '../utils/i18n';
 import { setPersonalMenus } from '../utils/menuAccess';
 
@@ -131,6 +132,7 @@ export const Login: React.FC = () => {
                     </ul>
                 </div>
             </div>
+            <InstallAppButton className="mt-4" />
         </div>
     );
 };

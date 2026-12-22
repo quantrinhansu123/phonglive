@@ -5,8 +5,9 @@ import { ReportType } from '../types';
 import { getCurrentUserRole, canAccessMenu, isAdmin, getCurrentUserDepartment, loadMenuPermissions } from '../utils/permissionUtils';
 
 import { MENU_ITEMS, useMenuAccess } from '../utils/menuAccess';
+import { InstallAppButton } from './InstallAppButton';
 
-export const Sidebar: React.FC = () => {
+export const Sidebar: React.FC<{ open?: boolean; onClose?: () => void }> = ({ open = false, onClose }) => {
   const lang = useLang();
   const T = (vi: string, zh: string) => pick(lang, vi, zh);
 
@@ -24,11 +25,14 @@ export const Sidebar: React.FC = () => {
   );
 
   return (
-    <aside className="w-64 bg-white border-r border-gray-200 h-screen flex flex-col fixed left-0 top-0 z-50">
-      <div className="h-14 flex items-center justify-center bg-[#1d6ae5] px-4">
-        <h1 className="text-white font-semibold text-[15px] uppercase tracking-[0.12em] leading-tight">
+    <>
+    {open && <div className="fixed inset-0 bg-black/40 z-40 lg:hidden" onClick={onClose} />}
+    <aside className={`w-64 bg-white border-r border-gray-200 h-[100dvh] flex flex-col fixed left-0 top-0 z-50 transition-transform duration-200 lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
+      <div className="h-14 flex items-center justify-center bg-[#1d6ae5] px-4 relative">
+        <h1 className="text-white font-semibold text-[13px] lg:text-[15px] uppercase tracking-[0.1em] lg:tracking-[0.12em] leading-tight pr-6 lg:pr-0 text-center">
           {APP_NAME[lang]}
         </h1>
+        <button onClick={onClose} className="lg:hidden absolute right-2 text-white/90 text-2xl leading-none px-2" aria-label="Đóng menu">×</button>
       </div>
       <div className="px-4 py-3 border-b border-gray-100">
         <div className="grid grid-cols-2 rounded-md border border-gray-200 overflow-hidden text-xs">
@@ -59,6 +63,7 @@ export const Sidebar: React.FC = () => {
             <li key={item.id}>
               <NavLink
                 to={item.path}
+                onClick={onClose}
                 className={({ isActive }) =>
                   `flex items-center px-6 py-3 text-sm font-medium transition-colors ${isActive
                     ? 'bg-blue-50 text-[#1d6ae5] border-r-4 border-[#1d6ae5]'
@@ -78,6 +83,7 @@ export const Sidebar: React.FC = () => {
           <p className="text-xs text-gray-500 font-bold uppercase">{T('Người dùng', '用户')}</p>
           <p className="text-sm font-medium text-gray-800 truncate">{localStorage.getItem('currentUser') || 'Unknown'}</p>
         </div>
+        <InstallAppButton className="w-full mb-2" />
         <button
           onClick={() => {
             localStorage.removeItem('currentUser');
@@ -97,5 +103,6 @@ export const Sidebar: React.FC = () => {
         </div>
       </div>
     </aside>
+    </>
   );
 };
