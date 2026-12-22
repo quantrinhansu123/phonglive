@@ -15,7 +15,7 @@ import {
 import { fetchKolCollabs, fetchLiveReports, fetchPersonnel, fetchStores, fetchVideoMetrics } from '../services/dataService';
 import { KolCollab, LiveReport, Personnel, Store, VideoMetric } from '../types';
 import { computeDuplicates, reportDay } from './BDKol';
-import { DepartmentBoard } from '../components/DepartmentBoard';
+import { MonthOverview } from '../components/MonthOverview';
 import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { Lang, pick, useLang } from '../utils/i18n';
 import {
@@ -296,6 +296,8 @@ export const Dashboard: React.FC = () => {
   const [selectedStore, setSelectedStore] = useState<string>('all');
   const [showAllStores, setShowAllStores] = useState(false);
   const [showAllHosts, setShowAllHosts] = useState(false);
+  const [month, setMonth] = useState(() => ymd(new Date()).slice(0, 7));
+  const [showDetail, setShowDetail] = useState(false);
 
   useEffect(() => {
     loadData();
@@ -644,6 +646,12 @@ export const Dashboard: React.FC = () => {
   const prevLabel =
     prevRange.from === prevRange.to ? fmtDay(prevRange.from) : `${fmtDay(prevRange.from)} – ${fmtDay(prevRange.to)}`;
 
+  const monthOptions = (() => {
+    const set = new Set<string>([ymd(new Date()).slice(0, 7), month]);
+    reports.forEach(r => r.date && set.add(r.date.slice(0, 7)));
+    return [...set].sort().reverse().slice(0, 24);
+  })();
+  const byStoreAll = reports;
   const visibleStores = showAllStores ? storeRows : storeRows.slice(0, 8);
   const visibleHosts = showAllHosts ? hostRows : hostRows.slice(0, 8);
 
@@ -659,8 +667,7 @@ export const Dashboard: React.FC = () => {
             <Bi vi="Tổng quan kinh doanh" zh="经营总览" />
           </h2>
           <p className="text-sm text-slate-500 mt-1">
-            {T('Kỳ xem', '统计期间')}: <span className="font-medium text-slate-800">{rangeLabel}</span> ·{' '}
-            {T('so với kỳ trước', '对比上期')} {prevLabel}
+            {T('Số liệu lấy chung từ Quản lý Live, Tổng kết tháng, Team BD, Quản lý Video và Nhân sự', '数据统一取自直播管理、月度汇总、BD团队、视频管理与人事')}
             {loadedAt && (
               <>
                 {' '}
@@ -671,6 +678,17 @@ export const Dashboard: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={month}
+            onChange={e => setMonth(e.target.value)}
+            className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white font-medium text-slate-800"
+          >
+            {monthOptions.map(m => (
+              <option key={m} value={m}>
+                {lang === 'zh' ? `${m.slice(0, 4)}年${Number(m.slice(5, 7))}月` : `Tháng ${m.slice(5, 7)}/${m.slice(0, 4)}`}
+              </option>
+            ))}
+          </select>
           <select
             className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white text-slate-700 focus:outline-none focus:border-slate-500"
             value={selectedStore}
@@ -693,6 +711,31 @@ export const Dashboard: React.FC = () => {
         </div>
       </div>
 
+      <MonthOverview
+        month={month}
+        reports={byStoreAll}
+        kols={kols}
+        videos={videos}
+        personnel={personnel}
+        selectedStore={selectedStore}
+        showCompany={isAdmin()}
+      />
+
+      <div className="flex justify-center">
+        <button
+          onClick={() => setShowDetail(v => !v)}
+          className="border border-slate-300 rounded-md px-4 py-2 text-sm bg-white text-slate-700 hover:bg-slate-50"
+        >
+          {showDetail
+            ? T('Ẩn chi tiết', '收起明细')
+            : T('Xem chi tiết: theo ngày, cảnh báo, lãi lỗ, cửa hàng và host', '查看明细：按日、预警、损益、店铺与主播')}
+        </button>
+      </div>
+
+      {showDetail && (<>
+      <p className="text-sm text-slate-500">
+        {T('Kỳ xem', '统计期间')}: <span className="font-medium text-slate-800">{rangeLabel}</span> · {T('so với kỳ trước', '对比上期')} {prevLabel}
+      </p>
       <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 pb-4">
         <div className="inline-flex flex-wrap rounded-md border border-slate-300 bg-white overflow-hidden">
         {PERIODS.map(p => (
@@ -781,19 +824,6 @@ export const Dashboard: React.FC = () => {
           color={BLUE}
         />
       </div>
-
-      {/* ===== Revenue by channel, department and person (admin) ===== */}
-      {isAdmin() && (
-        <DepartmentBoard
-          reports={reports}
-          kols={kols}
-          videos={videos}
-          personnel={personnel}
-          stores={stores}
-          selectedStore={selectedStore}
-          defaultMonth={range.to.slice(0, 7)}
-        />
-      )}
 
       {/* ===== KPI progress + Alerts ===== */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
@@ -1159,6 +1189,7 @@ export const Dashboard: React.FC = () => {
           )}
         </div>
       </div>
+      </>)}
     </div>
   );
 };
