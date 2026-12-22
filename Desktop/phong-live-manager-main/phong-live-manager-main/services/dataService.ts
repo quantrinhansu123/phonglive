@@ -752,6 +752,16 @@ export const fetchAffiliateVideos = async (month: string, storeId?: string): Pro
   storeId ? { [storeId]: (await getJson(`affiliate_videos/${month}/${storeId}`)) || {} } : getJson(`affiliate_videos/${month}`);
 export const fetchShopProducts = (): Promise<Record<string, string>> => getJson('shop_products');
 
+/** Monthly totals per store (built from the order lines; see utils/shopSummary). */
+export const fetchShopSummary = (month: string): Promise<Record<string, any>> => getJson(`shop_summary/${month}`);
+export const saveShopSummary = async (month: string, storeId: string, summary: unknown) => {
+  await fetch(`${FIREBASE_URL}/shop_summary/${month}/${storeId}.json`, {
+    method: 'PUT',
+    body: JSON.stringify(summary),
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+
 export const logShopUpload = async (entry: Record<string, unknown>) => {
   await fetch(`${FIREBASE_URL}/shop_uploads.json`, {
     method: 'POST',

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchAffiliateVideos,
+  fetchShopSummary,
+  saveShopSummary,
   fetchKolCollabs,
   fetchLiveReports,
   fetchShopOrders,
@@ -26,6 +28,7 @@ import {
   ShopOrderLine,
 } from '../utils/shopImport';
 import { computeDuplicates, reportDay } from './BDKol';
+import { summarizeLines } from '../utils/shopSummary';
 
 /* ------------------------------------------------------------------ */
 
@@ -101,6 +104,16 @@ export const MonthlySummary: React.FC = () => {
       ]);
       setStores(st.filter(s => s.id !== 'all'));
       setOrders(o as any);
+      // Keep the Dashboard's monthly totals in step with the order lines just loaded.
+      fetchShopSummary(month)
+        .catch(() => ({}))
+        .then(sum => {
+          Object.entries(o as Record<string, Record<string, ShopOrderLine>>).forEach(([sid, recs]) => {
+            const list = Object.values(recs || {});
+            if (!list.length || (sum as any)[sid]?.lines === list.length) return;
+            saveShopSummary(month, sid, summarizeLines(list)).catch(() => {});
+          });
+        });
       setVideos(v as any);
       setProducts(pr);
       setReports(rp);

@@ -15,6 +15,7 @@ import {
 import { fetchKolCollabs, fetchLiveReports, fetchPersonnel, fetchStores, fetchVideoMetrics } from '../services/dataService';
 import { KolCollab, LiveReport, Personnel, Store, VideoMetric } from '../types';
 import { computeDuplicates, reportDay } from './BDKol';
+import { DepartmentBoard } from '../components/DepartmentBoard';
 import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { Lang, pick, useLang } from '../utils/i18n';
 import {
@@ -781,43 +782,17 @@ export const Dashboard: React.FC = () => {
         />
       </div>
 
-      {/* ===== Revenue by team (admin) ===== */}
+      {/* ===== Revenue by channel, department and person (admin) ===== */}
       {isAdmin() && (
-        <div className="bg-white border border-slate-200 rounded-lg p-6">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-[15px] font-semibold text-slate-900">{T('Doanh thu theo team', '各团队销售额')}</h3>
-            <span className="text-sm text-slate-500 tabular-nums">
-              {T('Tổng', '合计')} <b className="text-slate-900 font-semibold">{formatCurrency(teamRevenue.total)}</b>
-            </span>
-          </div>
-          {teamRevenue.total > 0 ? (
-            <>
-              <div className="flex h-3 rounded-full overflow-hidden bg-slate-100 mt-4">
-                {teamRevenue.rows
-                  .filter(x => x.pct > 0)
-                  .map(x => (
-                    <div key={x.key} style={{ width: `${x.pct}%`, background: x.color }} title={`${T(x.vi, x.zh)} ${x.pct.toFixed(1)}%`} />
-                  ))}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-5">
-                {teamRevenue.rows.map(x => (
-                  <div key={x.key} className="border-l-2 pl-3" style={{ borderColor: x.color }}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm text-slate-600">{T(x.vi, x.zh)}</span>
-                      <Delta value={pctChange(x.cur, x.prev)} />
-                    </div>
-                    <div className="flex items-baseline gap-2 mt-1">
-                      <span className="text-2xl font-semibold text-slate-900 tabular-nums">{x.pct.toFixed(1)}%</span>
-                      <span className="text-sm text-slate-500 tabular-nums">{sm(x.cur)} ₫</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </>
-          ) : (
-            <p className="text-sm text-slate-500 mt-4">{T('Không có doanh thu trong kỳ này.', '本期暂无销售额。')}</p>
-          )}
-        </div>
+        <DepartmentBoard
+          reports={reports}
+          kols={kols}
+          videos={videos}
+          personnel={personnel}
+          stores={stores}
+          selectedStore={selectedStore}
+          defaultMonth={range.to.slice(0, 7)}
+        />
       )}
 
       {/* ===== KPI progress + Alerts ===== */}
