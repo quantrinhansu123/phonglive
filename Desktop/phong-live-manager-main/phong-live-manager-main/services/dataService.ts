@@ -652,6 +652,22 @@ export const createKolCollabsBulk = async (items: KolCollab[]) => {
   return keys.length;
 };
 
+/** Deletes many KOL/KOC rows by id (sets them to null in one PATCH per 500 rows). */
+export const deleteKolCollabsBulk = async (ids: string[]) => {
+  const list = ids.filter(Boolean);
+  for (let i = 0; i < list.length; i += 500) {
+    const part: Record<string, null> = {};
+    list.slice(i, i + 500).forEach(id => (part[id] = null));
+    const res = await fetch(`${FIREBASE_URL}/kol_collabs.json`, {
+      method: 'PATCH',
+      body: JSON.stringify(part),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (!res.ok) throw new Error('Xóa không thành công');
+  }
+  return list.length;
+};
+
 export const deleteKolCollab = async (id: string) => {
   const response = await fetch(`${FIREBASE_URL}/kol_collabs/${id}.json`, { method: 'DELETE' });
   if (!response.ok) throw new Error('Không xóa được');

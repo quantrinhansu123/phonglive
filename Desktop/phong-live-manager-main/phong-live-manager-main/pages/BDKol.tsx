@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   createKolCollab,
   deleteKolCollab,
+  deleteKolCollabsBulk,
   fetchKolCollabs,
   fetchPersonnel,
   fetchProducts,
@@ -193,6 +194,9 @@ export const BDKol: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importMsg, setImportMsg] = useState('');
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [batchesOpen, setBatchesOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -449,9 +453,9 @@ export const BDKol: React.FC = () => {
     }
   };
 
-  const exportExcel = () =>
+  const exportExcel = (rows: KolCollab[] = filtered, file = `bao-cao-bd-kol-koc-${today}.xlsx`) =>
     exportToExcel(
-      filtered.map(i => ({
+      rows.map(i => ({
         [T('Ngày báo cáo', '报告日期')]: reportDay(i),
         [T('Nhân viên', '员工')]: i.staffName,
         [T('Kiểm tra trùng', '重复检查')]: isRed(i)
@@ -479,8 +483,71 @@ export const BDKol: React.FC = () => {
         [T('Hạn', '截止日期')]: i.nextActionDate || '',
         [T('Cập nhật', '更新时间')]: (i.updatedAt || '').slice(0, 10),
       })),
-      `bao-cao-bd-kol-koc-${today}.xlsx`
+      file
     );
+
+  /* ---- Bulk delete ---- */
+  // Changing the view clears the selection, so only rows the person can see get deleted.
+  useEffect(() => setSelected(new Set()), [period, staffFilter, storeFilter, statusFilter, search]);
+  // Rows uploaded together share the id prefix "x<time>_" (see createKolCollabsBulk).
+  const batches = useMemo(() => {
+    const m = new Map<string, { key: string; file: string; staff: string; rows: KolCollab[] }>();
+    items.forEach(i => {
+      const mm = (i.id || '').match(/^(x[0-9a-z]+)_\d+$/);
+      if (!mm) return;
+      const b = m.get(mm[1]) || { key: mm[1], file: i.importedFrom || '', staff: i.staffName, rows: [] };
+      b.rows.push(i);
+      m.set(mm[1], b);
+    });
+    return [...m.values()]
+      .map(b => {
+        const days = b.rows.map(reportDay).sort();
+        return { ...b, from: days[0], to: days[days.length - 1], uploadedAt: parseInt(b.key.slice(1), 36) };
+      })
+      .sort((a, b) => b.uploadedAt - a.uploadedAt);
+  }, [items]);
+
+  const toggleOne = (id?: string) =>
+    id && setSelected(s => {
+      const n = new Set(s);
+      n.has(id) ? n.delete(id) : n.add(id);
+      return n;
+    });
+  const allShownSelected = filtered.length > 0 && filtered.every(i => i.id && selected.has(i.id));
+  const toggleAllShown = () =>
+    setSelected(s => {
+      const n = new Set(s);
+      if (allShownSelected) filtered.forEach(i => i.id && n.delete(i.id));
+      else filtered.forEach(i => i.id && n.add(i.id));
+      return n;
+    });
+
+  /** Deletes rows after confirmation; a backup Excel of exactly those rows is downloaded first. */
+  const bulkDelete = async (rows: KolCollab[], what: string) => {
+    const list = rows.filter(r => r.id);
+    if (!list.length) return;
+    const ok = confirm(
+      T(
+        `Xóa vĩnh viễn ${list.length} dòng (${what})?\n\nKhông khôi phục trong app được. Trước khi xóa, app sẽ tải về 1 file Excel sao lưu đúng các dòng này.`,
+        `确定永久删除 ${list.length} 行（${what}）？\n\n删除后无法在系统中恢复。删除前会先下载这些行的 Excel 备份。`
+      )
+    );
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      exportExcel(list, `sao-luu-truoc-khi-xoa-${today}-${list.length}-dong.xlsx`);
+      await deleteKolCollabsBulk(list.map(r => r.id!));
+      setSelected(new Set());
+      setBatchesOpen(false);
+      setImportMsg(T(`Đã xóa ${list.length} dòng. File sao lưu đã tải về máy.`, `已删除 ${list.length} 行，备份文件已下载。`));
+      await load();
+    } catch {
+      alert(T('Xóa không thành công, hãy thử lại.', '删除失败，请重试。'));
+      await load();
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   /* ---------------- UI ---------------- */
 
@@ -498,7 +565,7 @@ export const BDKol: React.FC = () => {
           </h2>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button onClick={exportExcel} className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white hover:bg-slate-50">
+          <button onClick={() => exportExcel()} className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white hover:bg-slate-50">
             {T('Xuất Excel', '导出Excel')}
           </button>
           <button
@@ -509,6 +576,14 @@ export const BDKol: React.FC = () => {
           >
             {T('Tải file lên', '上传文件')}
           </button>
+          {batches.length > 0 && (
+            <button
+              onClick={() => setBatchesOpen(true)}
+              className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white hover:bg-slate-50"
+            >
+              {T('Các lần tải file', '上传记录')}
+            </button>
+          )}
           <button
             onClick={openNew}
             disabled={!reporter}
@@ -593,6 +668,44 @@ export const BDKol: React.FC = () => {
         <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           <span>{importMsg}</span>
           <button onClick={() => setImportMsg('')} className="text-emerald-700 text-lg leading-none px-1" aria-label="close">×</button>
+        </div>
+      )}
+      {batchesOpen && (
+        <div className="fixed inset-0 z-[60] bg-black/40 flex items-start justify-center overflow-y-auto p-3 md:p-8" onClick={() => setBatchesOpen(false)}>
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl my-4" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <h3 className="text-lg font-semibold text-slate-900">{T('Các lần tải file', '上传记录')}</h3>
+              <button onClick={() => setBatchesOpen(false)} className="text-slate-400 hover:text-slate-700 text-2xl leading-none px-2" aria-label="close">×</button>
+            </div>
+            <div className="p-5 text-sm">
+              <p className="text-slate-500 mb-3">
+                {T(
+                  'Tải nhầm file hoặc nhập sai thì xóa cả lần tải đó, sửa file rồi tải lại. Chỉ xóa các dòng của lần tải đó, dòng nhập tay không bị ảnh hưởng.',
+                  '如上传错文件或填写有误，可删除整次上传，修改文件后重新上传。只删除该次上传的行，手动录入的数据不受影响。'
+                )}
+              </p>
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                {batches.map(b => (
+                  <div key={b.key} className="flex flex-col sm:flex-row sm:items-center gap-2 px-3 py-3">
+                    <div className="flex-1 min-w-0">
+                      <p className="font-medium text-slate-900 truncate">{b.file || T('(không rõ tên file)', '（文件名未知）')}</p>
+                      <p className="text-xs text-slate-500">
+                        {T('Tải lúc', '上传于')} {new Date(b.uploadedAt).toLocaleString('vi-VN')} · {b.staff} · <b>{b.rows.length}</b> {T('dòng', '行')} ·{' '}
+                        {fmtDay(b.from)} – {fmtDay(b.to)}
+                      </p>
+                    </div>
+                    <button
+                      disabled={deleting}
+                      onClick={() => bulkDelete(b.rows, T(`lần tải file ${b.file}`, `上传文件 ${b.file}`))}
+                      className="rounded-md px-3 py-1.5 bg-rose-600 text-white hover:bg-rose-700 disabled:bg-slate-300 whitespace-nowrap"
+                    >
+                      {T('Xóa lần tải này', '删除此次上传')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       )}
       {importOpen && (
@@ -785,13 +898,41 @@ export const BDKol: React.FC = () => {
 
           {/* Detail table */}
           <div className="bg-white border border-slate-200 rounded-lg p-6">
-            <h3 className="text-[15px] font-semibold text-slate-900 mb-3">
-              {T('Chi tiết', '明细')} <span className="text-xs font-medium text-slate-500 tabular-nums">{filtered.length}</span>
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 className="text-[15px] font-semibold text-slate-900">
+                {T('Chi tiết', '明细')} <span className="text-xs font-medium text-slate-500 tabular-nums">{filtered.length}</span>
+              </h3>
+              {selected.size > 0 && (
+                <div className="flex items-center gap-2 text-sm">
+                  <span className="text-slate-600">
+                    {T('Đã chọn', '已选')} <b className="tabular-nums">{selected.size}</b> {T('dòng', '行')}
+                  </span>
+                  <button onClick={() => setSelected(new Set())} className="border border-slate-300 rounded-md px-3 py-1.5 bg-white hover:bg-slate-50">
+                    {T('Bỏ chọn', '取消选择')}
+                  </button>
+                  <button
+                    disabled={deleting}
+                    onClick={() => bulkDelete(items.filter(i => i.id && selected.has(i.id)), T('các dòng đã chọn', '已选行'))}
+                    className="rounded-md px-3 py-1.5 bg-rose-600 text-white hover:bg-rose-700 disabled:bg-slate-300"
+                  >
+                    {deleting ? T('Đang xóa...', '删除中...') : T(`Xóa ${selected.size} dòng`, `删除 ${selected.size} 行`)}
+                  </button>
+                </div>
+              )}
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm tabular-nums">
                 <thead>
                   <tr className="text-left text-[11px] text-slate-500 uppercase tracking-[0.06em] border-b border-slate-200 whitespace-nowrap">
+                    <th className="py-2 pr-2 w-8">
+                      <input
+                        type="checkbox"
+                        checked={allShownSelected}
+                        onChange={toggleAllShown}
+                        title={T('Chọn tất cả dòng đang hiện', '选择当前显示的全部行')}
+                        className="h-4 w-4 accent-[#1d6ae5]"
+                      />
+                    </th>
                     <th className="py-2 pr-3">{T('Ngày', '日期')}</th>
                     <th className="py-2 px-3">{T('Nhân viên', '员工')}</th>
                     <th className="py-2 px-3">{T('KOL/KOC', '达人')}</th>
@@ -820,6 +961,14 @@ export const BDKol: React.FC = () => {
                             : 'hover:bg-slate-50/70'
                       }`}
                     >
+                      <td className="py-3 pr-2">
+                        <input
+                          type="checkbox"
+                          checked={!!i.id && selected.has(i.id)}
+                          onChange={() => toggleOne(i.id)}
+                          className="h-4 w-4 accent-[#1d6ae5]"
+                        />
+                      </td>
                       <td className="py-3 pr-3 whitespace-nowrap text-slate-500">{fmtDay(reportDay(i))}</td>
                       <td className="py-3 px-3 whitespace-nowrap">{i.staffName || '—'}</td>
                       <td className="py-3 px-3">
@@ -910,7 +1059,7 @@ export const BDKol: React.FC = () => {
                   })}
                   {filtered.length === 0 && (
                     <tr>
-                      <td colSpan={12} className="py-8 text-center text-slate-400">
+                      <td colSpan={13} className="py-8 text-center text-slate-400">
                         {T('Chưa có dữ liệu. Bấm "+ Thêm KOL/KOC" để bắt đầu.', '暂无数据。点击“+ 新增达人”开始。')}
                       </td>
                     </tr>
