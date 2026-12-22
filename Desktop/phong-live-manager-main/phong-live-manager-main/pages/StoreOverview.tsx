@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { fetchKolCollabs, fetchLiveReports, fetchStores, fetchVideoMetrics } from '../services/dataService';
+import { fetchKolCollabs, fetchLiveReports, fetchStores, fetchVideoMetrics, fetchWholesale } from '../services/dataService';
 import { computeDuplicates, reportDay } from './BDKol';
-import { KolCollab, LiveReport, Store, VideoMetric } from '../types';
+import { KolCollab, LiveReport, Store, VideoMetric, WholesaleOrder } from '../types';
 import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { pick, useLang } from '../utils/i18n';
 import { affTotal, storeRevenue, useMonthStoreData } from '../utils/monthData';
@@ -26,6 +26,7 @@ const SRC = [
   { key: 'aff', vi: 'Affiliate (KOC)', zh: '达人带货', color: '#f59e0b' },
   { key: 'video', vi: 'Video', zh: '视频', color: '#10b981' },
   { key: 'card', vi: 'Thẻ sản phẩm', zh: '商品卡', color: '#8b5cf6' },
+  { key: 'si', vi: 'Bán sỉ', zh: '批发', color: '#e11d48' },
 ] as const;
 const PIE = ['#1d6ae5', '#f59e0b', '#10b981', '#8b5cf6', '#ef4444', '#0ea5e9', '#94a3b8'];
 
@@ -43,6 +44,7 @@ export const StoreOverviewPage: React.FC = () => {
   const [reports, setReports] = useState<LiveReport[]>([]);
   const [videos, setVideos] = useState<VideoMetric[]>([]);
   const [kols, setKols] = useState<KolCollab[]>([]);
+  const [wholesale, setWholesale] = useState<WholesaleOrder[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [month, setMonth] = useState(ymNow());
   const [loading, setLoading] = useState(true);
@@ -58,6 +60,7 @@ export const StoreOverviewPage: React.FC = () => {
         fetchVideoMetrics().catch(() => [] as VideoMetric[]),
         fetchKolCollabs().catch(() => [] as KolCollab[]),
       ]);
+      setWholesale(company ? await fetchWholesale().catch(() => []) : []);
       // Same visibility rules as before: partners see their stores, regular staff their own sessions.
       if (isPartner() && !isAdmin()) {
         const pid = getPartnerId();
@@ -162,7 +165,7 @@ export const StoreOverviewPage: React.FC = () => {
     });
     // Stores without an order file: total = staff reports (live + affiliate + videos)
     Object.values(m).forEach((x: any) => {
-      if (x.hasFile) return;
+      if (x.hasFile || x.isSi) return;
       x.live = x.liveGmv;
       x.video = x.mediaGmv;
       x.card = 0;
@@ -170,10 +173,20 @@ export const StoreOverviewPage: React.FC = () => {
       x.net = x.gross;
       x.orders = x.liveOrders;
     });
+    // Wholesale (Báo cáo sỉ) as its own row, before VAT; only when all stores are shown (same as the Dashboard)
+    if (!selected.length) {
+      const siT = wholesale
+        .filter(w => (w.date || '').slice(0, 7) === month && w.orderStatus !== 'cancelled')
+        .reduce((a, w) => a + num(w.amount), 0);
+      if (siT > 0) {
+        const x = row('__si');
+        Object.assign(x, { name: T('Bán sỉ (Báo cáo sỉ)', '批发（批发报告）'), isSi: true, si: siT, gross: siT, net: siT, orders: 0 });
+      }
+    }
     return Object.values(m)
       .filter((x: any) => x.gross > 0 || x.liveGmv > 0 || x.ad > 0)
       .sort((a: any, b: any) => b.gross - a.gross);
-  }, [reports, videos, kols, summaries, affiliate, stores, selected, month, lang]);
+  }, [reports, videos, kols, wholesale, summaries, affiliate, stores, selected, month, lang]);
 
   const tot = useMemo(() => {
     const t = { gross: 0, net: 0, cancel: 0, refund: 0, orders: 0, live: 0, aff: 0, video: 0, card: 0, liveGmv: 0, ad: 0, views: 0, files: 0 };
@@ -335,8 +348,8 @@ export const StoreOverviewPage: React.FC = () => {
                           <tr key={x.sid} className="border-b border-slate-100 last:border-0">
                             <td className="py-3 pr-3">
                               <p className="font-medium text-slate-900">{x.name}</p>
-                              <p className={`text-[11px] ${x.hasFile ? 'text-emerald-700' : 'text-amber-700'}`}>
-                                {x.hasFile ? T('Theo file đơn hàng', '按订单文件') : T('Chưa có file, theo báo cáo nhân viên', '无文件，按员工报告')}
+                              <p className={`text-[11px] ${x.hasFile || x.isSi ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                {x.isSi ? T('Theo Báo cáo sỉ, trước VAT', '按批发报告，不含税') : x.hasFile ? T('Theo file đơn hàng', '按订单文件') : T('Chưa có file, theo báo cáo nhân viên', '无文件，按员工报告')}
                               </p>
                             </td>
                             <td className="py-3 px-3 whitespace-nowrap text-right font-semibold text-slate-900">{sm(x.gross)}</td>

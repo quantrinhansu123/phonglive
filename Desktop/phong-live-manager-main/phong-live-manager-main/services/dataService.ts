@@ -1,4 +1,4 @@
-import { HostRevenue, VideoConfigItem, Store, AdShiftData, VideoMetric, LiveReport, Personnel, Partner, MenuPermission, Product, KolCollab } from '../types';
+import { HostRevenue, VideoConfigItem, Store, AdShiftData, VideoMetric, LiveReport, Personnel, Partner, MenuPermission, Product, KolCollab, WholesaleOrder } from '../types';
 
 const FIREBASE_URL = 'https://phonglive-26d30-default-rtdb.asia-southeast1.firebasedatabase.app';
 
@@ -772,4 +772,84 @@ export const logShopUpload = async (entry: Record<string, unknown>) => {
 export const fetchShopUploads = async (): Promise<any[]> => {
   const d = await getJson('shop_uploads');
   return Object.keys(d).map(k => ({ ...d[k], id: k })).sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+};
+
+/* ---------------- Báo cáo sỉ (wholesale_orders) ---------------- */
+export const fetchWholesale = async (): Promise<WholesaleOrder[]> => {
+  const res = await fetch(`${FIREBASE_URL}/wholesale_orders.json`);
+  if (!res.ok) throw new Error('Không tải được báo cáo sỉ');
+  const d = (await res.json()) || {};
+  return Object.keys(d).map(k => ({ ...d[k], id: k }));
+};
+export const createWholesale = async (item: Omit<WholesaleOrder, 'id'>) => {
+  const now = new Date().toISOString();
+  const res = await fetch(`${FIREBASE_URL}/wholesale_orders.json`, {
+    method: 'POST',
+    body: JSON.stringify({ ...item, createdAt: now, updatedAt: now }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('Không lưu được');
+  return res.json();
+};
+export const updateWholesale = async (id: string, item: Partial<WholesaleOrder>) => {
+  const { id: _omit, ...rest } = item as WholesaleOrder;
+  const res = await fetch(`${FIREBASE_URL}/wholesale_orders/${id}.json`, {
+    method: 'PATCH',
+    body: JSON.stringify({ ...rest, updatedAt: new Date().toISOString() }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('Không cập nhật được');
+};
+/** Adds many rows (Excel upload); keys are new so nothing existing is overwritten. */
+export const createWholesaleBulk = async (items: WholesaleOrder[]) => {
+  const stamp = Date.now().toString(36);
+  const now = new Date().toISOString();
+  const part: Record<string, unknown> = {};
+  items.forEach((it, i) => {
+    const { id: _o, ...rest } = it;
+    part[`w${stamp}_${String(i).padStart(4, '0')}`] = { ...rest, createdAt: now, updatedAt: now };
+  });
+  const res = await fetch(`${FIREBASE_URL}/wholesale_orders.json`, {
+    method: 'PATCH',
+    body: JSON.stringify(part),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('Lưu không thành công');
+  return items.length;
+};
+export const deleteWholesaleBulk = async (ids: string[]) => {
+  const part: Record<string, null> = {};
+  ids.filter(Boolean).forEach(id => (part[id] = null));
+  const res = await fetch(`${FIREBASE_URL}/wholesale_orders.json`, {
+    method: 'PATCH',
+    body: JSON.stringify(part),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('Xóa không thành công');
+};
+
+/* Chứng từ của đơn sỉ: ảnh (đã nén) hoặc PDF lưu riêng trong wholesale_files để danh sách đơn tải nhanh. */
+export const saveWholesaleFile = async (file: { data: string; name: string; type: string }) => {
+  const res = await fetch(`${FIREBASE_URL}/wholesale_files.json`, {
+    method: 'POST',
+    body: JSON.stringify({ ...file, at: new Date().toISOString() }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('Tải ảnh lên không thành công');
+  return (await res.json()).name as string;
+};
+export const fetchWholesaleFile = async (id: string): Promise<{ data: string; name: string; type: string } | null> => {
+  const res = await fetch(`${FIREBASE_URL}/wholesale_files/${id}.json`);
+  if (!res.ok) return null;
+  return res.json();
+};
+export const deleteWholesaleFiles = async (ids: string[]) => {
+  const part: Record<string, null> = {};
+  ids.filter(Boolean).forEach(id => (part[id] = null));
+  if (!Object.keys(part).length) return;
+  await fetch(`${FIREBASE_URL}/wholesale_files.json`, {
+    method: 'PATCH',
+    body: JSON.stringify(part),
+    headers: { 'Content-Type': 'application/json' },
+  });
 };

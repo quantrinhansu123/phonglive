@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
-import { fetchAffiliateVideos, fetchShopOrders, fetchShopSummary, fetchShopUploads, saveShopSummary } from '../services/dataService';
-import { KolCollab, LiveReport, Personnel, VideoMetric } from '../types';
+import { fetchAffiliateVideos, fetchShopOrders, fetchShopSummary, fetchShopUploads, fetchWholesale, saveShopSummary } from '../services/dataService';
+import { KolCollab, LiveReport, Personnel, VideoMetric, WholesaleOrder } from '../types';
 import { computeDuplicates, reportDay } from '../pages/BDKol';
 import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { pick, useLang } from '../utils/i18n';
@@ -26,7 +26,7 @@ const prevMonth = (m: string) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 };
 
-const COLORS = { live: '#1d6ae5', aff: '#f59e0b', video: '#10b981', card: '#8b5cf6' };
+const COLORS = { live: '#1d6ae5', aff: '#f59e0b', video: '#10b981', card: '#8b5cf6', si: '#e11d48' };
 
 interface Props {
   month: string;
@@ -57,6 +57,10 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
   const [showAll, setShowAll] = useState(false);
 
   const [uploads, setUploads] = useState<any[] | null>(null);
+  const [wholesale, setWholesale] = useState<WholesaleOrder[]>([]);
+  useEffect(() => {
+    if (showCompany) fetchWholesale().then(setWholesale).catch(() => setWholesale([]));
+  }, [showCompany]);
   const [busy, setBusy] = useState('');
   useEffect(() => {
     if (showCompany) fetchShopUploads().then(setUploads).catch(() => setUploads([]));
@@ -227,6 +231,20 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
     return compute(m, month === nowYm ? new Date().getDate() : 31, ids);
   }, [shop, month, reports, kols, videos, aff, owners, selectedStore]);
   const restTotal = rest.src.live + rest.src.aff + rest.src.video;
+  // Wholesale (Báo cáo sỉ): revenue before VAT, not tied to a store, so only counted when all stores are shown.
+  const siOf = (m: string, maxDay = 31) => {
+    const by: Record<string, number> = {};
+    let t = 0;
+    if (selectedStore !== 'all') return { t, by };
+    wholesale.forEach(w => {
+      if ((w.date || '').slice(0, 7) !== m || Number((w.date || '').slice(8, 10)) > maxDay || w.orderStatus === 'cancelled') return;
+      t += num(w.amount);
+      if (w.owner) by[w.owner] = (by[w.owner] || 0) + num(w.amount);
+    });
+    return { t, by };
+  };
+  const si = useMemo(() => siOf(month), [wholesale, month, selectedStore]);
+  const siPrev = useMemo(() => siOf(prevMonth(month), month === nowYm ? new Date().getDate() : 31), [wholesale, month, selectedStore]);
   const latestFileMonth = (uploads || [])
     .filter(u => u.kind === 'orders')
     .map(u => (u.to || '').slice(0, 7))
@@ -235,13 +253,14 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
     .pop();
   const hasAffFile = Object.keys(aff[month] || {}).some(sid => storeOk(sid) && Object.keys(aff[month]?.[sid] || {}).length > 0);
 
-  const total = mode === 'file' ? fileCur!.gross + restTotal : cur.src.live + cur.src.aff + cur.src.video;
+  const total = (mode === 'file' ? fileCur!.gross + restTotal : cur.src.live + cur.src.aff + cur.src.video) + si.t;
   const prevTotal =
-    mode === 'file'
+    siPrev.t +
+    (mode === 'file'
       ? filePrev
         ? filePrev.gross + restPrev.src.live + restPrev.src.aff + restPrev.src.video
         : 0
-      : prev.src.live + prev.src.aff + prev.src.video;
+      : prev.src.live + prev.src.aff + prev.src.video);
   const sources = (
     mode === 'file'
       ? [
@@ -271,7 +290,13 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
           },
           { key: 'video', vi: 'Video', zh: '视频', color: COLORS.video, value: cur.src.video, prev: prev.src.video, note: T('Doanh số video (Quản lý Video)', '视频销售额') },
         ]
-  ).map(s => ({ ...s, pct: total > 0 ? (s.value / total) * 100 : 0 }));
+  )
+    .concat(
+      si.t > 0 || siPrev.t > 0
+        ? [{ key: 'si', vi: 'Bán sỉ', zh: '批发', color: COLORS.si, value: si.t, prev: siPrev.t, note: T('Báo cáo sỉ, trước VAT', '批发报告，不含税') }]
+        : []
+    )
+    .map(s => ({ ...s, pct: total > 0 ? (s.value / total) * 100 : 0 }));
 
   const change = (a: number, b: number) => (b > 0 ? ((a - b) / b) * 100 : null);
   const Change: React.FC<{ a: number; b: number }> = ({ a, b }) => {
@@ -293,11 +318,16 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
   const isRunning = month === ymToday;
 
   const staff = useMemo(() => {
-    const rows = Object.entries(cur.people)
+    const peopleAll = { ...cur.people };
+    Object.keys(si.by).forEach(o => {
+      if (!Object.keys(peopleAll).some(n => matchNames(n, o))) peopleAll[o] = { live: 0, aff: 0, video: 0, sessions: 0, kocs: new Set(), clips: 0 };
+    });
+    const rows = Object.entries(peopleAll)
       .filter(([name]) => name && name !== '—')
       .map(([name, p]) => {
         const per = personnel.find(x => matchNames(x.fullName, name));
-        const revenue = p.live + p.aff + p.video;
+        const siV = Object.entries(si.by).filter(([o]) => matchNames(o, name)).reduce((a, [, v]) => a + v, 0);
+        const revenue = p.live + p.aff + p.video + siV;
         const target = per ? num(per.monthlyKPI?.[month]) || num(per.monthlyKPITarget) : 0;
         const kpiPct = target > 0 ? (revenue / target) * 100 : null;
         const dept =
@@ -307,6 +337,7 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
           p.sessions ? `${p.sessions} ${T('phiên live', '场直播')}` : '',
           p.kocs.size ? `${p.kocs.size} KOC` : '',
           p.clips ? `${p.clips} video` : '',
+          siV ? `${T('sỉ', '批发')} ${sm(siV)}` : '',
         ]
           .filter(Boolean)
           .join(' · ');
@@ -321,7 +352,7 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
       }
     });
     return rows.sort((a, b) => b.revenue - a.revenue);
-  }, [cur, personnel, month, lang]);
+  }, [cur, personnel, month, lang, si]);
 
   const reached = staff.filter(s => s.kpiPct !== null && s.kpiPct >= 100).length;
   const withKpi = staff.filter(s => s.kpiPct !== null).length;

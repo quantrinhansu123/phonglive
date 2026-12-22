@@ -16,6 +16,7 @@ export const MENU_ITEMS: { id: string; label: string; path: string; adminOnly?: 
   { id: ReportType.CPQC, label: 'CPQC (成本管理)', path: '/cpqc' },
   { id: 'products', label: 'Sản phẩm & Giá vốn (商品与成本)', path: '/products' },
   { id: 'bd_kol', label: 'Team BD – KOL/KOC (BD达人合作)', path: '/bd-kol' },
+  { id: 'wholesale', label: 'Báo cáo sỉ (批发报告)', path: '/bao-cao-si' },
   { id: ReportType.SALARY_REPORT, label: 'Báo Cáo Lương (工资报告)', path: '/salary-report' },
   { id: 'menu_permissions', label: 'Phân Quyền Menu (菜单权限)', path: '/menu-permissions', adminOnly: true },
 ];

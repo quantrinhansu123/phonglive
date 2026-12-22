@@ -15,6 +15,7 @@ import { LiveReportDetail } from './pages/LiveReportDetail';
 import { MenuPermissions } from './pages/MenuPermissions';
 import { Products } from './pages/Products';
 import { BDKol } from './pages/BDKol';
+import { Wholesale } from './pages/Wholesale';
 import { MonthlySummary } from './pages/MonthlySummary';
 import { AutoTranslate } from './components/AutoTranslate';
 
@@ -93,6 +94,7 @@ const App: React.FC = () => {
           <Route path="/menu-permissions" element={<MenuPermissions />} />
           <Route path="/products" element={<Products />} />
           <Route path="/bd-kol" element={<BDKol />} />
+          <Route path="/bao-cao-si" element={<Wholesale />} />
           <Route path="/tong-ket-thang" element={<MonthlySummary />} />
           <Route path="/salary-report" element={<SalaryReport />} />
         </Route>
