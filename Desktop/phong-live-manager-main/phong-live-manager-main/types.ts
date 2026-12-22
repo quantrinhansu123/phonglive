@@ -279,6 +279,7 @@ export interface WholesaleOrder {
   orderImgs?: string[]; // ảnh/file đơn đặt hàng (id trong wholesale_files)
   transferImgs?: string[]; // ảnh chuyển khoản 转账
   invoiceImgs?: string[]; // ảnh/file hóa đơn 发票
+  orderGroup?: string; // các dòng cùng một đơn (nhiều sản phẩm)
   notes?: string;
   importedFrom?: string;
   createdAt?: string;

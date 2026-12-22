@@ -16,6 +16,7 @@ import { pick, useLang } from '../utils/i18n';
 import { getCurrentUserName } from '../utils/permissionUtils';
 import { downloadWholesaleTemplate, parseWholesaleFile, plainText } from '../utils/wholesaleImport';
 import { DocThumbs, DocUploader } from '../components/WholesaleDocs';
+import { MultiSelectDropdown } from '../components/MultiSelectDropdown';
 
 /* Báo cáo sỉ (批发报告): wholesale orders, one row per product line, same columns as the team's sheet. */
 
@@ -61,13 +62,18 @@ const emptyRow = (owner: string): WholesaleOrder => ({
   notes: '',
 });
 
-/** Amount, VAT, total and amount still owed, recomputed from quantity, price, VAT % and payment. */
-const recalc = (r: WholesaleOrder): WholesaleOrder => {
-  const amount = Math.round(num(r.quantity) * num(r.price));
-  const vat = Math.round((amount * num(r.vatRate)) / 100);
+/** One product line in the order form. */
+type Item = { id?: string; productId?: string; productName: string; quantity: number; price: number; unitCost?: number };
+/** The form is one order: shared details + several product lines (saved as one row per product). */
+type WsForm = WholesaleOrder & { items: Item[]; groupIds: string[] };
+
+/** Order amount, VAT, total and amount still owed, from the product lines, VAT % and payment. */
+const recalc = (f: WsForm): WsForm => {
+  const amount = f.items.reduce((a, i) => a + Math.round(num(i.quantity) * num(i.price)), 0);
+  const vat = Math.round((amount * num(f.vatRate)) / 100);
   const total = amount + vat;
-  const remaining = r.payStatus === 'paid' ? 0 : r.payStatus === 'deposit' ? Math.max(0, total - num(r.deposit)) : total;
-  return { ...r, amount, vat, totalWithVat: total, remaining };
+  const remaining = f.payStatus === 'paid' ? 0 : f.payStatus === 'deposit' ? Math.max(0, total - num(f.deposit)) : total;
+  return { ...f, amount, vat, totalWithVat: total, remaining };
 };
 
 export const Wholesale: React.FC = () => {
@@ -89,7 +95,7 @@ export const Wholesale: React.FC = () => {
   const [owner, setOwner] = useState('all');
   const [pay, setPay] = useState<'all' | WholesalePayStatus>('all');
   const [q, setQ] = useState('');
-  const [form, setForm] = useState<WholesaleOrder | null>(null);
+  const [form, setForm] = useState<WsForm | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [newFiles, setNewFiles] = useState<string[]>([]); // uploaded while the form is open (removed again if it is cancelled)
@@ -160,7 +166,7 @@ export const Wholesale: React.FC = () => {
 
   /* ---- actions ---- */
   const openNew = () => {
-    setForm(emptyRow(me));
+    setForm({ ...emptyRow(me), items: [], groupIds: [] });
     setEditingId(null);
     setNewFiles([]);
   };
@@ -170,25 +176,91 @@ export const Wholesale: React.FC = () => {
     setForm(null);
   };
   const docIds = (r: WholesaleOrder) => [...(r.orderImgs || []), ...(r.transferImgs || []), ...(r.invoiceImgs || [])];
-  const set = (patch: Partial<WholesaleOrder>) => setForm(f => (f ? recalc({ ...f, ...patch }) : f));
+  const set = (patch: Partial<WsForm>) => setForm(f => (f ? recalc({ ...f, ...patch }) : f));
+  const setItem = (i: number, patch: Partial<Item>) =>
+    setForm(f => (f ? recalc({ ...f, items: f.items.map((x, k) => (k === i ? { ...x, ...patch } : x)) }) : f));
+  /** Products picked from the catalog: keep lines already filled in, add new ones at the catalog sale price. */
+  const pickProducts = (ids: string[]) =>
+    setForm(f => {
+      if (!f) return f;
+      const custom = f.items.filter(i => !i.productId);
+      const kept = f.items.filter(i => i.productId && ids.includes(i.productId));
+      const added = ids
+        .filter(id => !kept.some(i => i.productId === id))
+        .map(id => {
+          const p = products.find(x => x.id === id);
+          return { productId: id, productName: p?.name || '', quantity: 0, price: num(p?.salePrice), unitCost: num(p?.costPrice) } as Item;
+        });
+      return recalc({ ...f, items: [...kept, ...added, ...custom] });
+    });
+  const openEdit = (r: WholesaleOrder) => {
+    const group = r.orderGroup ? rows.filter(x => x.orderGroup === r.orderGroup) : [r];
+    const { id, createdAt, updatedAt, ...rest } = r;
+    setForm(
+      recalc({
+        ...emptyRow(r.owner),
+        ...rest,
+        deposit: group.reduce((a, x) => a + num(x.deposit), 0),
+        items: group.map(x => ({ id: x.id, productId: x.productId, productName: x.productName, quantity: num(x.quantity), price: num(x.price), unitCost: x.unitCost })),
+        groupIds: group.map(x => x.id!).filter(Boolean),
+      })
+    );
+    setEditingId(id || null);
+    setNewFiles([]);
+  };
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form) return;
+    const items = form.items.filter(i => i.productName.trim() && num(i.quantity) > 0);
+    if (!items.length) {
+      alert(T('Chọn ít nhất 1 sản phẩm và nhập số lượng.', '请至少选择 1 个产品并填写数量。'));
+      return;
+    }
     setSaving(true);
     try {
-      const p = products.find(x => x.id === form.productId);
-      const data = { ...form, unitCost: p ? num(p.costPrice) : form.unitCost };
-      if (editingId) {
-        // Pictures removed while editing are deleted from storage too.
-        const before = docIds(rows.find(r => r.id === editingId) || ({} as WholesaleOrder));
-        const after = new Set(docIds(data));
-        const gone = before.filter(id => !after.has(id));
-        await updateWholesale(editingId, data);
-        if (gone.length) deleteWholesaleFiles(gone).catch(() => {});
-      } else await createWholesale(data);
-      const kept = new Set(docIds(data));
-      const unused = newFiles.filter(id => !kept.has(id));
-      if (unused.length) deleteWholesaleFiles(unused).catch(() => {});
+      const { items: _i, groupIds, ...head } = form;
+      const group = items.length > 1 ? form.orderGroup || `g${Date.now().toString(36)}` : form.orderGroup;
+      const lineTotal = (i: Item) => {
+        const amount = Math.round(num(i.quantity) * num(i.price));
+        return amount + Math.round((amount * num(form.vatRate)) / 100);
+      };
+      const sumTotal = items.reduce((a, i) => a + lineTotal(i), 0);
+      // One row per product; the deposit is shared out in proportion to each line's value.
+      const lines: WholesaleOrder[] = items.map(i => {
+        const amount = Math.round(num(i.quantity) * num(i.price));
+        const vat = Math.round((amount * num(form.vatRate)) / 100);
+        const total = amount + vat;
+        const dep = form.payStatus === 'deposit' && sumTotal > 0 ? Math.round((num(form.deposit) * total) / sumTotal) : 0;
+        const p = products.find(x => x.id === i.productId);
+        return {
+          ...head,
+          id: i.id,
+          orderGroup: group,
+          productId: i.productId,
+          productName: i.productName.trim(),
+          quantity: num(i.quantity),
+          price: num(i.price),
+          amount,
+          vat,
+          totalWithVat: total,
+          unitCost: p ? num(p.costPrice) : i.unitCost,
+          deposit: dep,
+          remaining: form.payStatus === 'paid' ? 0 : form.payStatus === 'deposit' ? Math.max(0, total - dep) : total,
+        };
+      });
+      for (const l of lines) {
+        const { id: lid, ...rest } = l;
+        if (lid) await updateWholesale(lid, rest);
+        else await createWholesale(rest);
+      }
+      // Lines removed from an order being edited
+      const removed = groupIds.filter(id => !lines.some(l => l.id === id));
+      if (removed.length) await deleteWholesaleBulk(removed);
+      // Pictures no longer used by any row are deleted from storage.
+      const before = rows.filter(r => groupIds.includes(r.id!)).flatMap(docIds);
+      const after = new Set(docIds(form));
+      const gone = [...before, ...newFiles].filter(id => !after.has(id));
+      if (gone.length) deleteWholesaleFiles([...new Set(gone)]).catch(() => {});
       setNewFiles([]);
       setForm(null);
       await load();
@@ -204,7 +276,8 @@ export const Wholesale: React.FC = () => {
     if (!confirm(T(`Xóa vĩnh viễn ${ids.length} dòng? App sẽ tải về 1 file Excel sao lưu trước khi xóa.`, `确定永久删除 ${ids.length} 行？删除前会先下载 Excel 备份。`))) return;
     exportRows(list, `sao-luu-bao-cao-si-${ids.length}-dong.xlsx`);
     await deleteWholesaleBulk(ids);
-    deleteWholesaleFiles(list.flatMap(docIds)).catch(() => {});
+    const still = new Set(rows.filter(r => !ids.includes(r.id!)).flatMap(docIds));
+    deleteWholesaleFiles(list.flatMap(docIds).filter(id => !still.has(id))).catch(() => {});
     setSelected(new Set());
     setMsg(T(`Đã xóa ${ids.length} dòng. File sao lưu đã tải về máy.`, `已删除 ${ids.length} 行，备份已下载。`));
     await load();
@@ -506,12 +579,7 @@ export const Wholesale: React.FC = () => {
                         </td>
                         <td className="py-3 pl-3 text-right whitespace-nowrap">
                           <button
-                            onClick={() => {
-                              const { id, createdAt, updatedAt, ...rest } = r;
-                              setForm({ ...emptyRow(r.owner), ...rest });
-                              setEditingId(id || null);
-                              setNewFiles([]);
-                            }}
+                            onClick={() => openEdit(r)}
                             className="text-[#1d6ae5] hover:underline mr-3"
                           >
                             {T('Sửa', '编辑')}
@@ -621,39 +689,77 @@ export const Wholesale: React.FC = () => {
                   ))}
                 </datalist>
               </label>
-              <label className="block">
-                <span className="text-xs text-slate-500">{T('Sản phẩm (danh mục)', '产品（目录）')}</span>
-                <select
-                  value={form.productId || ''}
-                  onChange={e => {
-                    const p = products.find(x => x.id === e.target.value);
-                    set({ productId: p?.id, productName: p ? p.name : form.productName, unitCost: p ? num(p.costPrice) : undefined, price: form.price || num(p?.salePrice) });
-                  }}
-                  className={inputCls}
+            </div>
+
+            {/* Products: several per order, picked from the product catalog */}
+            <div className="border-t border-slate-100 pt-4 space-y-3">
+              <div className="flex flex-wrap items-end gap-2">
+                <MultiSelectDropdown
+                  label="Chọn sản phẩm (选择产品)"
+                  options={products.filter(p => p.active !== false).map(p => ({ value: p.id!, label: p.name }))}
+                  selected={form.items.filter(i => i.productId).map(i => i.productId!)}
+                  onChange={pickProducts}
+                  emptyText={T('— Chọn sản phẩm —', '— 选择产品 —')}
+                  wide
+                />
+                <button
+                  type="button"
+                  onClick={() => set({ items: [...form.items, { productName: '', quantity: 0, price: 0 }] })}
+                  className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white hover:bg-slate-50"
                 >
-                  <option value="">{T('— Không chọn —', '— 不选 —')}</option>
-                  {products.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="block md:col-span-3">
-                <span className="text-xs text-slate-500">{T('Tên sản phẩm', '产品名称')} *</span>
-                <input required value={form.productName} onChange={e => set({ productName: e.target.value })} className={inputCls} />
-              </label>
+                  + {T('Sản phẩm ngoài danh mục', '目录外产品')}
+                </button>
+              </div>
+              {form.items.length === 0 ? (
+                <p className="text-sm text-slate-400">{T('Chưa chọn sản phẩm. Danh sách lấy từ mục Sản phẩm & Giá vốn.', '尚未选择产品，列表来自“商品与成本”。')}</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left text-[11px] uppercase text-slate-500">
+                        <th className="py-1 pr-2">{T('Sản phẩm', '产品')}</th>
+                        <th className="py-1 px-2 w-24">{T('Số lượng', '数量')}</th>
+                        <th className="py-1 px-2 w-32">{T('Giá (₫)', '单价 (₫)')}</th>
+                        <th className="py-1 px-2 text-right">{T('Thành tiền', '金额')}</th>
+                        <th className="w-6" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {form.items.map((it, k) => (
+                        <tr key={k} className="border-t border-slate-100">
+                          <td className="py-1.5 pr-2">
+                            {it.productId ? (
+                              <span className="text-slate-800">{it.productName}</span>
+                            ) : (
+                              <input
+                                value={it.productName}
+                                onChange={e => setItem(k, { productName: e.target.value })}
+                                placeholder={T('Tên sản phẩm', '产品名称')}
+                                className="w-full border border-slate-300 rounded-md px-2 py-1.5 text-sm"
+                              />
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <input type="number" min="0" value={it.quantity} onChange={e => setItem(k, { quantity: num(e.target.value) })} className="w-full border border-slate-300 rounded-md px-2 py-1.5 text-sm" />
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <input type="number" min="0" value={it.price} onChange={e => setItem(k, { price: num(e.target.value) })} className="w-full border border-slate-300 rounded-md px-2 py-1.5 text-sm" />
+                          </td>
+                          <td className="py-1.5 px-2 text-right tabular-nums whitespace-nowrap">{Math.round(num(it.quantity) * num(it.price)).toLocaleString('vi-VN')}</td>
+                          <td className="py-1.5 text-right">
+                            <button type="button" onClick={() => set({ items: form.items.filter((_, x) => x !== k) })} className="text-slate-400 hover:text-rose-600 text-lg leading-none">
+                              ×
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 border-t border-slate-100 pt-4">
-              <label className="block">
-                <span className="text-xs text-slate-500">{T('Số lượng', '数量')} *</span>
-                <input type="number" min="0" required value={form.quantity} onChange={e => set({ quantity: num(e.target.value) })} className={inputCls} />
-              </label>
-              <label className="block">
-                <span className="text-xs text-slate-500">{T('Giá (₫)', '单价 (₫)')} *</span>
-                <input type="number" min="0" required value={form.price} onChange={e => set({ price: num(e.target.value) })} className={inputCls} />
-              </label>
               <label className="block">
                 <span className="text-xs text-slate-500">VAT %</span>
                 <input type="number" min="0" step="0.5" value={form.vatRate ?? 0} onChange={e => set({ vatRate: num(e.target.value) })} className={inputCls} />

@@ -6,10 +6,12 @@ interface Props {
   options: { value: string; label: string }[];
   selected: string[];
   onChange: (values: string[]) => void;
+  emptyText?: string; // text when nothing is chosen (default: "Tất cả")
+  wide?: boolean; // wider list for long names
 }
 
 /** Dropdown button that opens a checklist. Nothing ticked = all. */
-export const MultiSelectDropdown: React.FC<Props> = ({ label, options, selected, onChange }) => {
+export const MultiSelectDropdown: React.FC<Props> = ({ label, options, selected, onChange, emptyText, wide }) => {
   const lang = useLang();
   const T = (vi: string, zh: string) => pick(lang, vi, zh);
   const [open, setOpen] = useState(false);
@@ -40,7 +42,7 @@ export const MultiSelectDropdown: React.FC<Props> = ({ label, options, selected,
 
   const summary =
     selected.length === 0
-      ? T('Tất cả', '全部')
+      ? emptyText || T('Tất cả', '全部')
       : selected.length === 1
         ? options.find(o => o.value === selected[0])?.label || selected[0]
         : T(`${selected.length} đã chọn`, `已选 ${selected.length} 项`);
@@ -60,7 +62,7 @@ export const MultiSelectDropdown: React.FC<Props> = ({ label, options, selected,
       </button>
 
       {open && (
-        <div className="absolute z-40 mt-1 w-64 bg-white border border-slate-200 rounded-md shadow-lg">
+        <div className={`absolute z-40 mt-1 ${wide ? 'w-[min(92vw,34rem)]' : 'w-64'} bg-white border border-slate-200 rounded-md shadow-lg`}>
           {options.length > 8 && (
             <div className="p-2 border-b border-slate-100">
               <input
