@@ -25,7 +25,7 @@ import {
   periodFromName,
   ShopOrderLine,
 } from '../utils/shopImport';
-import { computeDuplicates } from './BDKol';
+import { computeDuplicates, reportDay } from './BDKol';
 
 /* ------------------------------------------------------------------ */
 
@@ -299,7 +299,7 @@ export const MonthlySummary: React.FC = () => {
     kols.forEach(k => {
       if (!k.id || dup.get(k.id)?.level === 'red') return;
       if (storeFilter !== 'all' && k.storeId !== storeFilter) return;
-      if ((k.updatedAt || k.createdAt || '').slice(0, 7) !== month) return;
+      if (reportDay(k).slice(0, 7) !== month) return;
       const h = handle(k.creatorId);
       if (!h) return;
       const x = (staff[h] ||= { gmv: 0, orders: 0, staff: new Set(), name: k.creatorName, covered: false } as any);

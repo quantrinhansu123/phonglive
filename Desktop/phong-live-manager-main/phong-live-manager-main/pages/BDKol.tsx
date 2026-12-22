@@ -56,7 +56,18 @@ const ymd = (d: Date) =>
 const fmtDay = (s?: string) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)}` : '—');
 const num = (v: unknown) => Number(v) || 0;
 
-type Period = 'all' | 'today' | '7d' | 'month';
+// 'all' | 'today' | '7d' | a month 'YYYY-MM'
+type Period = string;
+
+/** Report day of an entry = the day it was entered (or the date in the uploaded file), in local time.
+ *  Later status changes do not move an entry to another month. */
+export const reportDay = (i: { createdAt?: string; updatedAt?: string }) => {
+  const iso = i.createdAt || i.updatedAt || '';
+  const d = new Date(iso);
+  if (!iso || isNaN(d.getTime())) return iso.slice(0, 10);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const monthLabel = (m: string) => `${m.slice(5, 7)}/${m.slice(0, 4)}`;
 
 // --- Duplicate check: KOC/KOL ID + store + product ---
 // red   = same ID, same store and same product as an earlier entry → not counted (the first entry keeps the credit)
@@ -171,7 +182,7 @@ export const BDKol: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [period, setPeriod] = useState<Period>('all');
+  const [period, setPeriod] = useState<Period>(() => ymd(new Date()).slice(0, 7));
   const [staffFilter, setStaffFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | KolStatus | 'negotiate' | 'dup'>('all');
   const [storeFilter, setStoreFilter] = useState('all');
@@ -235,9 +246,16 @@ export const BDKol: React.FC = () => {
     return bd.length ? [...new Set(bd)].sort((a, b) => a.localeCompare(b, 'vi')) : staffOptions;
   }, [personnel, staffOptions]);
 
+  // A name remembered from before that is not in the BD list (e.g. someone else used this browser) is cleared,
+  // so the person has to pick their own name before entering anything.
+  useEffect(() => {
+    if (loading || !reporter) return;
+    if (!reporterOptions.some(n => n === reporter)) setReporter('');
+  }, [loading, reporterOptions, reporter]);
+
   const inPeriod = (i: KolCollab) => {
     if (period === 'all') return true;
-    const d = (i.updatedAt || i.createdAt || '').slice(0, 10);
+    const d = reportDay(i);
     if (!d) return false;
     if (period === 'today') return d === today;
     if (period === '7d') {
@@ -245,19 +263,49 @@ export const BDKol: React.FC = () => {
       from.setDate(from.getDate() - 6);
       return d >= ymd(from);
     }
-    return d.slice(0, 7) === today.slice(0, 7);
+    return d.slice(0, 7) === period;
   };
 
-  const scoped = useMemo(
+  // Staff / store filters only (all months) – used for the month-by-month table.
+  const baseScoped = useMemo(
     () =>
       items.filter(
         i =>
-          inPeriod(i) &&
           (staffFilter === 'all' || matchNames(i.staffName, staffFilter)) &&
           (storeFilter === 'all' || i.storeId === storeFilter)
       ),
-    [items, period, staffFilter, storeFilter]
+    [items, staffFilter, storeFilter]
   );
+  const scoped = useMemo(() => baseScoped.filter(inPeriod), [baseScoped, period]);
+
+  const monthOptions = useMemo(() => {
+    const set = new Set<string>([today.slice(0, 7)]);
+    items.forEach(i => {
+      const d = reportDay(i);
+      if (d) set.add(d.slice(0, 7));
+    });
+    return [...set].sort().reverse();
+  }, [items, today]);
+
+  const byMonth = useMemo(() => {
+    const m: Record<string, { month: string; total: number; dup: number; gmv: number; orders: number } & Record<string, number>> = {};
+    baseScoped.forEach(i => {
+      const k = reportDay(i).slice(0, 7) || '—';
+      if (!m[k]) {
+        m[k] = { month: k, total: 0, dup: 0, gmv: 0, orders: 0 } as any;
+        STATUSES.forEach(s => ((m[k] as any)[s.key] = 0));
+      }
+      if (isRed(i)) {
+        m[k].dup += 1;
+        return;
+      }
+      m[k].total += 1;
+      m[k][i.status] = (m[k][i.status] || 0) + 1;
+      m[k].gmv += num(i.gmv);
+      m[k].orders += num(i.orders);
+    });
+    return Object.values(m).sort((a, b) => b.month.localeCompare(a.month));
+  }, [baseScoped, dup]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -277,7 +325,7 @@ export const BDKol: React.FC = () => {
           [i.creatorId, i.creatorName, i.productName, i.staffName, i.contactInfo]
             .some(v => (v || '').toLowerCase().includes(q))
       )
-      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      .sort((a, b) => reportDay(b).localeCompare(reportDay(a)) || (b.createdAt || '').localeCompare(a.createdAt || ''));
   }, [scoped, statusFilter, search, dup]);
 
   // Everything below counts only valid entries: red duplicates are left out.
@@ -404,6 +452,7 @@ export const BDKol: React.FC = () => {
   const exportExcel = () =>
     exportToExcel(
       filtered.map(i => ({
+        [T('Ngày báo cáo', '报告日期')]: reportDay(i),
         [T('Nhân viên', '员工')]: i.staffName,
         [T('Kiểm tra trùng', '重复检查')]: isRed(i)
           ? T('Trùng 3/3 – không tính', '三项重复 – 不计入')
@@ -499,26 +548,21 @@ export const BDKol: React.FC = () => {
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-4">
-        <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden">
-          {(
-            [
-              ['all', T('Tất cả', '全部')],
-              ['today', T('Hôm nay', '今天')],
-              ['7d', T('7 ngày', '近7天')],
-              ['month', T('Tháng này', '本月')],
-            ] as [Period, string][]
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              onClick={() => setPeriod(k)}
-              className={`px-3.5 py-2 text-[13px] border-r border-slate-200 last:border-r-0 ${
-                period === k ? 'bg-[#1d6ae5] text-white' : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              {label}
-            </button>
+        <select
+          value={period}
+          onChange={e => setPeriod(e.target.value)}
+          className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white font-medium"
+        >
+          {monthOptions.map(m => (
+            <option key={m} value={m}>
+              {lang === 'zh' ? `${m.slice(0, 4)}年${Number(m.slice(5, 7))}月` : `Tháng ${monthLabel(m)}`}
+              {m === today.slice(0, 7) ? T(' (tháng này)', '（本月）') : ''}
+            </option>
           ))}
-        </div>
+          <option value="today">{T('Hôm nay', '今天')}</option>
+          <option value="7d">{T('7 ngày qua', '近7天')}</option>
+          <option value="all">{T('Tất cả thời gian', '全部时间')}</option>
+        </select>
         {admin && (
           <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
             <option value="all">{T('Tất cả nhân viên', '全部员工')}</option>
@@ -678,7 +722,7 @@ export const BDKol: React.FC = () => {
                     ))}
                     {byStaff.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="py-6 text-center text-slate-400">
+                        <td colSpan={STATUSES.length + 3} className="py-6 text-center text-slate-400">
                           {T('Chưa có dữ liệu', '暂无数据')}
                         </td>
                       </tr>
@@ -686,6 +730,56 @@ export const BDKol: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+            </div>
+          </div>
+
+          {/* Month by month: each entry counts in the month of its report date */}
+          <div className="bg-white border border-slate-200 rounded-lg p-6">
+            <h3 className="text-[15px] font-semibold text-slate-900 mb-1">{T('Theo tháng', '按月统计')}</h3>
+            <p className="text-xs text-slate-500 mb-3">
+              {T(
+                'Mỗi dòng tính vào tháng của ngày báo cáo. Đổi trạng thái sau đó không chuyển sang tháng khác. Bấm vào tháng để xem chi tiết.',
+                '每条记录计入其报告日期所在月份，之后修改状态不会改变月份。点击月份查看明细。'
+              )}
+            </p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm tabular-nums">
+                <thead>
+                  <tr className="text-left text-[11px] text-slate-500 uppercase tracking-[0.06em] border-b border-slate-200">
+                    <th className="py-2 pr-2">{T('Tháng', '月份')}</th>
+                    <th className="py-2 px-2 text-right">{T('Tổng', '总数')}</th>
+                    {STATUSES.map(s => (
+                      <th key={s.key} className="py-2 px-2 text-right">{pick(lang, s.vi, s.zh)}</th>
+                    ))}
+                    <th className="py-2 px-2 text-right">{T('Trùng đỏ', '红色重复')}</th>
+                    <th className="py-2 pl-2 text-right">{T('Doanh thu', '销售额')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {byMonth.map(r => (
+                    <tr
+                      key={r.month}
+                      onClick={() => r.month !== '—' && setPeriod(r.month)}
+                      className={`border-b border-slate-100 last:border-0 cursor-pointer hover:bg-slate-50 ${period === r.month ? 'bg-blue-50' : ''}`}
+                    >
+                      <td className="py-2.5 pr-2 font-medium text-slate-900 whitespace-nowrap">{r.month === '—' ? '—' : monthLabel(r.month)}</td>
+                      <td className="py-2.5 px-2 text-right font-semibold">{r.total}</td>
+                      {STATUSES.map(s => (
+                        <td key={s.key} className="py-2.5 px-2 text-right text-slate-600">{r[s.key] || '·'}</td>
+                      ))}
+                      <td className="py-2.5 px-2 text-right text-rose-700">{r.dup || '·'}</td>
+                      <td className="py-2.5 pl-2 text-right whitespace-nowrap">{formatCurrency(r.gmv)}</td>
+                    </tr>
+                  ))}
+                  {byMonth.length === 0 && (
+                    <tr>
+                      <td colSpan={STATUSES.length + 4} className="py-6 text-center text-slate-500">
+                        {T('Chưa có dữ liệu', '暂无数据')}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
 
@@ -698,7 +792,8 @@ export const BDKol: React.FC = () => {
               <table className="w-full text-sm tabular-nums">
                 <thead>
                   <tr className="text-left text-[11px] text-slate-500 uppercase tracking-[0.06em] border-b border-slate-200 whitespace-nowrap">
-                    <th className="py-2 pr-3">{T('Nhân viên', '员工')}</th>
+                    <th className="py-2 pr-3">{T('Ngày', '日期')}</th>
+                    <th className="py-2 px-3">{T('Nhân viên', '员工')}</th>
                     <th className="py-2 px-3">{T('KOL/KOC', '达人')}</th>
                     <th className="py-2 px-3">{T('Liên hệ', '联系方式')}</th>
                     <th className="py-2 px-3">{T('Cửa hàng · Sản phẩm', '店铺 · 商品')}</th>
@@ -725,7 +820,8 @@ export const BDKol: React.FC = () => {
                             : 'hover:bg-slate-50/70'
                       }`}
                     >
-                      <td className="py-3 pr-3 whitespace-nowrap">{i.staffName || '—'}</td>
+                      <td className="py-3 pr-3 whitespace-nowrap text-slate-500">{fmtDay(reportDay(i))}</td>
+                      <td className="py-3 px-3 whitespace-nowrap">{i.staffName || '—'}</td>
                       <td className="py-3 px-3">
                         <div className="font-medium text-slate-900">{i.creatorName || '—'}</div>
                         <div className="text-xs text-slate-500">
@@ -814,7 +910,7 @@ export const BDKol: React.FC = () => {
                   })}
                   {filtered.length === 0 && (
                     <tr>
-                      <td colSpan={11} className="py-8 text-center text-slate-400">
+                      <td colSpan={12} className="py-8 text-center text-slate-400">
                         {T('Chưa có dữ liệu. Bấm "+ Thêm KOL/KOC" để bắt đầu.', '暂无数据。点击“+ 新增达人”开始。')}
                       </td>
                     </tr>

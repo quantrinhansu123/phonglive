@@ -14,7 +14,7 @@ import {
 } from 'recharts';
 import { fetchKolCollabs, fetchLiveReports, fetchPersonnel, fetchStores, fetchVideoMetrics } from '../services/dataService';
 import { KolCollab, LiveReport, Personnel, Store, VideoMetric } from '../types';
-import { computeDuplicates } from './BDKol';
+import { computeDuplicates, reportDay } from './BDKol';
 import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { Lang, pick, useLang } from '../utils/i18n';
 import {
@@ -394,7 +394,7 @@ export const Dashboard: React.FC = () => {
       });
       kols.forEach(k => {
         if (!k.id || kolDup.get(k.id)?.level === 'red' || !storeOk(k.storeId)) return;
-        const d = (k.updatedAt || k.createdAt || '').slice(0, 10);
+        const d = reportDay(k);
         if (d >= rg.from && d <= rg.to) t.bd += num(k.gmv);
       });
       videos.forEach(v => {
