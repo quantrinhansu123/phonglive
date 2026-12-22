@@ -48,6 +48,11 @@ const statusLabel = (k: KolStatus | undefined, lang: Lang) => {
   const s = STATUSES.find(x => x.key === k);
   return s ? pick(lang, s.vi, s.zh) : '—';
 };
+/** Video tab: video and video + live; Live tab: live and video + live. Old entries without a type count as video. */
+const isVideoCollab = (i: { collabType?: CollabType }) => !i.collabType || i.collabType === 'video' || i.collabType === 'video_live';
+const isLiveCollab = (i: { collabType?: CollabType }) => i.collabType === 'live' || i.collabType === 'video_live';
+const roiOf = (gmv: number, ad: number) => (ad > 0 ? gmv / ad : null);
+const cancelRateOf = (cancel: number, gmv: number) => (gmv > 0 ? (cancel / gmv) * 100 : null);
 const collabLabel = (k: CollabType | undefined, lang: Lang) => {
   const c = COLLAB_TYPES.find(x => x.key === k);
   return c ? pick(lang, c.vi, c.zh) : '—';
@@ -202,6 +207,7 @@ export const BDKol: React.FC = () => {
   const [period, setPeriod] = useState<Period>(() => ymd(new Date()).slice(0, 7));
   const [staffFilter, setStaffFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | KolStatus | 'negotiate' | 'dup'>('all');
+  const [collabTab, setCollabTab] = useState<'all' | 'video' | 'live'>('all');
   const [storeFilter, setStoreFilter] = useState('all');
   const [search, setSearch] = useState('');
 
@@ -294,9 +300,10 @@ export const BDKol: React.FC = () => {
       items.filter(
         i =>
           (staffFilter === 'all' || matchNames(i.staffName, staffFilter)) &&
-          (storeFilter === 'all' || i.storeId === storeFilter)
+          (storeFilter === 'all' || i.storeId === storeFilter) &&
+          (collabTab === 'all' || (collabTab === 'video' ? isVideoCollab(i) : isLiveCollab(i)))
       ),
-    [items, staffFilter, storeFilter]
+    [items, staffFilter, storeFilter, collabTab]
   );
   const scoped = useMemo(() => baseScoped.filter(inPeriod), [baseScoped, period]);
 
@@ -369,9 +376,24 @@ export const BDKol: React.FC = () => {
       orders: counted.reduce((s, i) => s + num(i.orders), 0),
       gmv: counted.reduce((s, i) => s + num(i.gmv), 0),
       cost: counted.reduce((s, i) => s + num(i.price), 0),
+      adCost: counted.reduce((s, i) => s + (i.hasAds ? num(i.adCost) : 0), 0),
+      adGmv: counted.reduce((s, i) => s + (i.hasAds && num(i.adCost) > 0 ? num(i.gmv) : 0), 0),
+      withAds: counted.filter(i => i.hasAds).length,
+      cancel: counted.reduce((s, i) => s + num(i.cancelRefund), 0),
+      lives: counted.filter(i => isLiveCollab(i) && (num(i.gmv) > 0 || i.status === 'live_done' || i.status === 'has_orders')).length,
     }),
     [counted]
   );
+  const tabCounts = useMemo(() => {
+    const base = items.filter(
+      i =>
+        (staffFilter === 'all' || matchNames(i.staffName, staffFilter)) &&
+        (storeFilter === 'all' || i.storeId === storeFilter) &&
+        inPeriod(i) &&
+        !isRed(i)
+    );
+    return { all: base.length, video: base.filter(isVideoCollab).length, live: base.filter(isLiveCollab).length };
+  }, [items, staffFilter, storeFilter, period, dup]);
 
   // Daily to-do: follow-ups due today or overdue, for creators still in progress.
   const todo = useMemo(
@@ -402,7 +424,7 @@ export const BDKol: React.FC = () => {
 
   const openNew = () => {
     if (!reporter) return;
-    setForm(emptyForm(reporter));
+    setForm({ ...emptyForm(reporter), collabType: collabTab === 'live' ? 'live' : 'video' });
     setEditingId(null);
   };
 
@@ -496,6 +518,11 @@ export const BDKol: React.FC = () => {
         [T('Hoa hồng (%)', '佣金 (%)')]: num(i.commissionRate),
         [T('Yêu cầu của KOC/KOL', '达人要求')]: i.creatorRequests || '',
         [T('Hình thức hợp tác', '合作形式')]: collabLabel(i.collabType, lang),
+        [T('Có quảng cáo', '投放广告')]: i.hasAds ? T('Có', '是') : T('Không', '否'),
+        [T('Chi phí QC', '广告费')]: i.hasAds ? num(i.adCost) : 0,
+        ROI: i.hasAds && num(i.adCost) > 0 ? Number((num(i.gmv) / num(i.adCost)).toFixed(2)) : '',
+        [T('Tiền hủy/hoàn', '取消/退款金额')]: num(i.cancelRefund),
+        [T('Tỷ lệ hủy/hoàn (%)', '取消/退款率 (%)')]: num(i.gmv) > 0 ? Number(((num(i.cancelRefund) / num(i.gmv)) * 100).toFixed(1)) : '',
         [T('Link video/live', '视频/直播链接')]: i.contentLink || '',
         [T('Số đơn', '订单数')]: num(i.orders),
         [T('Doanh thu', '销售额')]: num(i.gmv),
@@ -786,6 +813,55 @@ export const BDKol: React.FC = () => {
         <p className="text-sm text-rose-700">{error}</p>
       ) : (
         <>
+          {/* Video / Live collaboration tabs */}
+          <div className="flex flex-wrap items-center gap-2">
+            {([
+              ['all', T('Tất cả', '全部'), tabCounts.all],
+              ['video', T('Hợp tác video', '视频合作'), tabCounts.video],
+              ['live', T('Hợp tác live', '直播合作'), tabCounts.live],
+            ] as const).map(([k, label, n]) => (
+              <button
+                key={k}
+                onClick={() => setCollabTab(k)}
+                className={`rounded-full px-4 py-2 text-sm font-medium border transition-colors ${
+                  collabTab === k ? 'bg-[#1d6ae5] text-white border-[#1d6ae5]' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {label} <span className={`ml-1 tabular-nums ${collabTab === k ? 'text-white/80' : 'text-slate-400'}`}>{n}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Results: revenue, ads, ROI, cancel/return */}
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+            {(() => {
+              const sm = (v: number) => {
+                const t = (x: number, d: number) => x.toFixed(d).replace(/\.?0+$/, '');
+                if (lang === 'zh') return v >= 1e8 ? `${t(v / 1e8, 2)}亿` : v >= 1e4 ? `${t(v / 1e4, 0)}万` : `${Math.round(v)}`;
+                return v >= 1e9 ? `${t(v / 1e9, 2)} tỷ` : v >= 1e6 ? `${t(v / 1e6, 1)} tr` : Math.round(v).toLocaleString('vi-VN');
+              };
+              const roi = roiOf(totals.adGmv, totals.adCost);
+              const cr = cancelRateOf(totals.cancel, totals.gmv);
+              const tiles = [
+                { label: T('Doanh thu', '销售额'), value: `${sm(totals.gmv)} ₫`, sub: `${totals.orders.toLocaleString('vi-VN')} ${T('đơn', '单')}` },
+                collabTab === 'live'
+                  ? { label: T('Số phiên live có kết quả', '有成果的直播场次'), value: String(totals.lives), sub: T('Đã live / đã ra đơn', '已直播 / 已出单') }
+                  : { label: T('KOC có doanh thu', '有销售额的达人'), value: String(counted.filter(i => num(i.gmv) > 0).length), sub: T(`trên ${counted.length} KOC`, `共 ${counted.length} 位达人`) },
+                { label: T('Có chạy quảng cáo', '投放广告'), value: String(totals.withAds), sub: T(`trên ${counted.length} dòng`, `共 ${counted.length} 行`) },
+                { label: T('Chi phí quảng cáo', '广告费'), value: `${sm(totals.adCost)} ₫`, sub: totals.gmv > 0 ? T(`${((totals.adCost / totals.gmv) * 100).toFixed(1)}% doanh thu`, `占销售额 ${((totals.adCost / totals.gmv) * 100).toFixed(1)}%`) : '' },
+                { label: 'ROI', value: roi === null ? '—' : roi.toFixed(2), sub: T('Doanh thu ÷ chi phí QC (dòng có QC)', '销售额 ÷ 广告费（有投放）'), tone: roi === null ? '' : roi >= 3 ? 'text-emerald-700' : roi >= 1 ? 'text-amber-700' : 'text-rose-700' },
+                { label: T('Tỷ lệ hủy / hoàn', '取消/退款率'), value: cr === null ? '—' : `${cr.toFixed(1)}%`, sub: `${sm(totals.cancel)} ₫`, tone: cr !== null && cr > 15 ? 'text-rose-700' : '' },
+              ];
+              return tiles.map(t => (
+                <div key={t.label} className="bg-white border border-slate-200 rounded-lg p-4">
+                  <p className="text-[11px] text-slate-500">{t.label}</p>
+                  <p className={`text-xl font-semibold tabular-nums mt-1 ${(t as any).tone || 'text-slate-900'}`}>{t.value}</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">{t.sub}</p>
+                </div>
+              ));
+            })()}
+          </div>
+
           {/* Status funnel */}
           <div className="grid grid-cols-2 md:grid-cols-5 xl:grid-cols-7 gap-3">
             {[
@@ -1014,7 +1090,7 @@ export const BDKol: React.FC = () => {
                     <th className="py-2 px-3">{T('Đàm phán', '谈判')}</th>
                     <th className="py-2 px-3">{T('Yêu cầu của KOL/KOC', '达人要求')}</th>
                     <th className="py-2 px-3">{T('Hợp tác', '合作形式')}</th>
-                    <th className="py-2 px-3 text-right">{T('Đơn · Doanh thu', '订单 · 销售额')}</th>
+                    <th className="py-2 px-3 text-right">{T('Kết quả', '成果')}</th>
                     <th className="py-2 px-3">{T('Việc tiếp theo', '下一步')}</th>
                     <th className="py-2 pl-3" />
                   </tr>
@@ -1107,8 +1183,16 @@ export const BDKol: React.FC = () => {
                         )}
                       </td>
                       <td className="py-3 px-3 text-right whitespace-nowrap">
-                        <div>{num(i.orders) || '—'}</div>
-                        <div className="text-xs text-slate-500">{num(i.gmv) ? formatCurrency(num(i.gmv)) : ''}</div>
+                        <div className="font-medium text-slate-900">{num(i.gmv) ? formatCurrency(num(i.gmv)) : '—'}</div>
+                        <div className="text-xs text-slate-500">{num(i.orders) ? `${num(i.orders)} ${T('đơn', '单')}` : ''}</div>
+                        {(i.hasAds || num(i.cancelRefund) > 0) && (
+                          <div className="text-[11px] text-slate-500">
+                            {i.hasAds
+                              ? `QC ${num(i.adCost).toLocaleString('vi-VN')}${roiOf(num(i.gmv), num(i.adCost)) !== null ? ` · ROI ${roiOf(num(i.gmv), num(i.adCost))!.toFixed(1)}` : ''}`
+                              : T('Không QC', '无广告')}
+                            {num(i.gmv) > 0 && num(i.cancelRefund) > 0 ? ` · ${T('hủy/hoàn', '取消/退款')} ${cancelRateOf(num(i.cancelRefund), num(i.gmv))!.toFixed(1)}%` : ''}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3 max-w-[200px]">
                         <div className="text-slate-700">{i.nextAction || '—'}</div>
@@ -1318,7 +1402,41 @@ export const BDKol: React.FC = () => {
                 <span className="text-xs text-slate-500">{T('Doanh thu (₫)', '销售额 (₫)')}</span>
                 <input type="number" min="0" value={form.gmv} onChange={e => set({ gmv: num(e.target.value) })} className={inputCls} />
               </label>
-              <div />
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Tiền hàng bị hủy / hoàn (₫)', '取消/退款金额 (₫)')}</span>
+                <input type="number" min="0" value={form.cancelRefund || 0} onChange={e => set({ cancelRefund: num(e.target.value) })} className={inputCls} />
+              </label>
+              <label className="flex items-center gap-2 text-sm text-slate-700 md:pt-6">
+                <input
+                  type="checkbox"
+                  checked={!!form.hasAds}
+                  onChange={e => set({ hasAds: e.target.checked, adCost: e.target.checked ? form.adCost || 0 : 0 })}
+                  className="h-4 w-4 accent-[#1d6ae5]"
+                />
+                {T('Có chạy quảng cáo', '投放广告')}
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Chi phí quảng cáo (₫)', '广告费 (₫)')}</span>
+                <input
+                  type="number"
+                  min="0"
+                  disabled={!form.hasAds}
+                  value={form.hasAds ? form.adCost || 0 : 0}
+                  onChange={e => set({ adCost: num(e.target.value) })}
+                  className={`${inputCls} disabled:bg-slate-50 disabled:text-slate-400`}
+                />
+              </label>
+              <div className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-700 md:mt-5">
+                <span className="text-slate-500">ROI:</span>{' '}
+                <b className="tabular-nums">
+                  {form.hasAds && roiOf(num(form.gmv), num(form.adCost)) !== null ? roiOf(num(form.gmv), num(form.adCost))!.toFixed(2) : '—'}
+                </b>
+                <span className="text-slate-400 mx-2">·</span>
+                <span className="text-slate-500">{T('Hủy/hoàn', '取消/退款')}:</span>{' '}
+                <b className="tabular-nums">
+                  {cancelRateOf(num(form.cancelRefund), num(form.gmv)) !== null ? `${cancelRateOf(num(form.cancelRefund), num(form.gmv))!.toFixed(1)}%` : '—'}
+                </b>
+              </div>
               <label className="block md:col-span-2">
                 <span className="text-xs text-slate-500">{T('Việc cần làm tiếp', '下一步工作')}</span>
                 <input value={form.nextAction} onChange={e => set({ nextAction: e.target.value })} placeholder={T('VD: Nhắc KOC lên video', '例：提醒达人发布视频')} className={inputCls} />

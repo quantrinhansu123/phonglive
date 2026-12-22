@@ -24,6 +24,9 @@ export interface KocRow {
   gmv: number;
   contentLink: string;
   notes: string;
+  hasAds?: boolean;
+  adCost: number;
+  cancelRefund: number;
 }
 
 export interface KocParseResult {
@@ -141,6 +144,9 @@ export const parseKocFile = (data: ArrayBuffer): KocParseResult => {
       gmv: findCol(header, [/doanh thu|gmv/]),
       link: findCol(header, [/link/]),
       notes: findCol(header, [/ghi chu|note/]),
+      ads: findCol(header, [/^co (chay )?(qc|quang cao)/, /^quang cao$/, /^qc$/]),
+      adCost: findCol(header, [/chi phi (qc|quang cao)/, /phi qc/, /ad cost/]),
+      cancel: findCol(header, [/huy ?\/ ?hoan/, /tien huy/, /tien hoan/]),
     };
     const get = (r: unknown[], i: number) => (i >= 0 ? r[i] : '');
 
@@ -184,6 +190,13 @@ export const parseKocFile = (data: ArrayBuffer): KocParseResult => {
         gmv: Math.round(money(get(r, col.gmv))),
         contentLink: String(get(r, col.link) ?? '').trim(),
         notes: noteBits.filter(Boolean).join(' · '),
+        adCost: Math.round(money(get(r, col.adCost))),
+        cancelRefund: Math.round(money(get(r, col.cancel))),
+        hasAds: (() => {
+          const a = plain(get(r, col.ads));
+          if (a) return /^(co|yes|x|1|true|c)/.test(a) && !/^khong/.test(a);
+          return money(get(r, col.adCost)) > 0 ? true : undefined;
+        })(),
       });
     }
     return { rows, skippedNoId, unknownStatus: [...unknown], hasStaffColumn: col.staff >= 0 };
@@ -193,14 +206,16 @@ export const parseKocFile = (data: ArrayBuffer): KocParseResult => {
 
 /** Blank template in the same layout as the team's report sheet. */
 export const downloadKocTemplate = () => {
-  const header = ['STT', 'NGÀY THÁNG', 'KOC ID', 'VIDEO/ LIVE', 'SẢN PHẨM', 'CỬA HÀNG', 'TIẾN ĐỘ', 'TÊN KOC', 'SỐ ĐƠN', 'DOANH THU', 'LINK', 'GHI CHÚ'];
-  const example = [1, '22/12/2026', 'tenkenh123', 'video', 'Nước giặt FRAGRANCE', 'Nyaman home shop', 'ĐÃ LÊN VIDEO', '', '', '', '', ''];
+  const header = ['STT', 'NGÀY THÁNG', 'KOC ID', 'VIDEO/ LIVE', 'SẢN PHẨM', 'CỬA HÀNG', 'TIẾN ĐỘ', 'TÊN KOC', 'SỐ ĐƠN', 'DOANH THU', 'CÓ QUẢNG CÁO', 'CHI PHÍ QC', 'TIỀN HỦY/HOÀN', 'LINK', 'GHI CHÚ'];
+  const example = [1, '22/12/2026', 'tenkenh123', 'live', 'Nước giặt FRAGRANCE', 'Nyaman home shop', 'ĐÃ LIVE', '', 35, 5200000, 'Có', 800000, 300000, '', ''];
   const guide = [
     ['Cách điền'],
     ['Mỗi dòng là 1 KOC + 1 sản phẩm + 1 cửa hàng. Dòng mẫu ở trang 1 có thể xóa.'],
     ['NGÀY THÁNG: ngày/tháng/năm. Để trống thì lấy ngày của dòng phía trên.'],
     ['TIẾN ĐỘ: ĐÃ LIÊN HỆ, ĐÃ GỬI MẪU, ĐÃ LÊN VIDEO, ĐÃ LIVE, ĐÃ RA ĐƠN, CANCEL, QUÁ HẠN, PAUSED, Kênh bị khóa.'],
-    ['TÊN KOC, SỐ ĐƠN, DOANH THU, LINK, GHI CHÚ: không bắt buộc.'],
+    ['VIDEO/ LIVE: video, live hoặc video + live.'],
+    ['CÓ QUẢNG CÁO: Có / Không. CHI PHÍ QC và TIỀN HỦY/HOÀN ghi bằng số tiền (₫); app tự tính ROI và tỷ lệ hủy/hoàn.'],
+    ['TÊN KOC, SỐ ĐƠN, DOANH THU, QUẢNG CÁO, LINK, GHI CHÚ: không bắt buộc.'],
     ['Có thể thêm cột NHÂN VIÊN nếu 1 file gồm báo cáo của nhiều người.'],
   ];
   const wb = XLSX.utils.book_new();

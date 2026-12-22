@@ -240,6 +240,9 @@ export interface KolCollab {
   nextActionDate?: string; // Hạn (YYYY-MM-DD)
   notes?: string;
   importedFrom?: string; // Tên file Excel nếu dòng được tải lên từ file
+  hasAds?: boolean; // Có chạy quảng cáo cho video/phiên live của KOC
+  adCost?: number; // Chi phí quảng cáo (₫)
+  cancelRefund?: number; // Tiền hàng bị hủy/hoàn (₫) → tỷ lệ hủy/hoàn = cancelRefund / gmv
   reportDate?: string; // Ngày báo cáo YYYY-MM-DD (nhân viên chọn); dùng để tính theo ngày/tháng
   createdAt?: string;
   updatedAt?: string;

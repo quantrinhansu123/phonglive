@@ -7,6 +7,7 @@ import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { pick, useLang } from '../utils/i18n';
 import type { AffiliateVideo, ShopOrderLine } from '../utils/shopImport';
 import { summarizeLines } from '../utils/shopSummary';
+import { storeRevenue } from '../utils/monthData';
 
 /*
  * Dashboard in three parts for one month:
@@ -197,40 +198,20 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
     const sums = shop[m] || {};
     const ids = Object.keys(sums).filter(sid => storeOk(sid) && sums[sid]);
     if (!ids.length) return null;
-    const t = { gross: 0, net: 0, cancel: 0, refund: 0, orders: 0, live: 0, video: 0, card: 0 };
+    const t = { gross: 0, net: 0, cancel: 0, refund: 0, orders: 0, aff: 0, own: { live: 0, video: 0, card: 0 } };
     ids.forEach(sid => {
-      const v = sums[sid];
-      t.gross += num(v.gross);
-      t.net += num(v.net);
-      t.cancel += num(v.cancel);
-      t.refund += num(v.refund);
-      t.orders += num(v.orders);
-      t.live += num(v.ch?.live?.gross);
-      t.video += num(v.ch?.video?.gross);
-      t.card += num(v.ch?.card?.gross) + num(v.ch?.other?.gross);
+      const r = storeRevenue(sums[sid], aff[m]?.[sid]);
+      t.gross += r.gross;
+      t.net += r.net;
+      t.cancel += r.cancel;
+      t.refund += r.refund;
+      t.orders += r.orders;
+      t.aff += r.aff;
+      t.own.live += r.live;
+      t.own.video += r.video;
+      t.own.card += r.card;
     });
-    // KOC revenue split by channel, only for stores that have an order file
-    const k = { live: 0, video: 0, card: 0, total: 0 };
-    ids.forEach(sid => {
-      const recs = Object.values(aff[m]?.[sid] || {});
-      const useCreators = recs.some(v => v.kind === 'creator');
-      recs
-        .filter(v => (useCreators ? v.kind === 'creator' : v.kind !== 'creator'))
-        .forEach(v => {
-          if (v.kind === 'creator') {
-            k.live += num(v.lg);
-            k.video += num(v.vg);
-            k.card += num(v.cg);
-          } else k.video += num(v.gmv);
-        });
-    });
-    const own = {
-      live: Math.max(0, t.live - k.live),
-      video: Math.max(0, t.video - k.video),
-      card: Math.max(0, t.card - k.card),
-    };
-    const affV = Math.max(0, t.gross - own.live - own.video - own.card);
-    return { ...t, stores: ids.length, own, aff: affV };
+    return { ...t, stores: ids.length };
   };
   const fileCur = useMemo(() => fromFiles(month), [shop, aff, month, selectedStore]);
   const filePrev = useMemo(() => fromFiles(prevMonth(month)), [shop, aff, month, selectedStore]);
