@@ -630,6 +630,28 @@ export const updateKolCollab = async (id: string, item: Partial<KolCollab>) => {
   return await response.json();
 };
 
+/** Adds many KOL/KOC rows at once (Excel upload). Keys are new, so existing rows are never overwritten. */
+export const createKolCollabsBulk = async (items: KolCollab[]) => {
+  const stamp = Date.now().toString(36);
+  const records: Record<string, unknown> = {};
+  items.forEach((it, i) => {
+    const { id: _omit, ...rest } = it;
+    records[`x${stamp}_${String(i).padStart(5, '0')}`] = rest;
+  });
+  const keys = Object.keys(records);
+  for (let i = 0; i < keys.length; i += 500) {
+    const part: Record<string, unknown> = {};
+    keys.slice(i, i + 500).forEach(k => (part[k] = records[k]));
+    const res = await fetch(`${FIREBASE_URL}/kol_collabs.json`, {
+      method: 'PATCH',
+      body: JSON.stringify(part),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (!res.ok) throw new Error('Lưu dữ liệu không thành công');
+  }
+  return keys.length;
+};
+
 export const deleteKolCollab = async (id: string) => {
   const response = await fetch(`${FIREBASE_URL}/kol_collabs/${id}.json`, { method: 'DELETE' });
   if (!response.ok) throw new Error('Không xóa được');

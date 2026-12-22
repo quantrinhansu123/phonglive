@@ -10,6 +10,7 @@ import {
 } from '../services/dataService';
 import { CollabType, KolCollab, KolStatus, Personnel, Product, Store } from '../types';
 import { exportToExcel } from '../utils/excelUtils';
+import { KocImportDialog } from '../components/KocImportDialog';
 import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { Lang, pick, useLang } from '../utils/i18n';
 import { getCurrentUserName, isAdmin } from '../utils/permissionUtils';
@@ -20,8 +21,12 @@ const STATUSES: { key: KolStatus; vi: string; zh: string; dot: string }[] = [
   { key: 'contacted', vi: 'Đã liên hệ', zh: '已联系', dot: 'bg-slate-400' },
   { key: 'sample_sent', vi: 'Đã gửi mẫu', zh: '已寄样', dot: 'bg-[#9cc0f5]' },
   { key: 'video_posted', vi: 'Đã lên video', zh: '已发布视频', dot: 'bg-[#1d6ae5]' },
+  { key: 'live_done', vi: 'Đã live', zh: '已直播', dot: 'bg-indigo-500' },
   { key: 'has_orders', vi: 'Đã ra đơn', zh: '已出单', dot: 'bg-emerald-600' },
-  { key: 'rejected', vi: 'Đã từ chối', zh: '已拒绝', dot: 'bg-rose-500' },
+  { key: 'overdue', vi: 'Quá hạn', zh: '已逾期', dot: 'bg-amber-500' },
+  { key: 'paused', vi: 'Tạm dừng', zh: '暂停', dot: 'bg-slate-300' },
+  { key: 'channel_locked', vi: 'Kênh bị khóa', zh: '账号被封', dot: 'bg-slate-700' },
+  { key: 'rejected', vi: 'Từ chối / Hủy', zh: '拒绝 / 取消', dot: 'bg-rose-500' },
 ];
 const COLLAB_TYPES: { key: CollabType; vi: string; zh: string }[] = [
   { key: 'video', vi: 'Video', zh: '视频' },
@@ -175,6 +180,8 @@ export const BDKol: React.FC = () => {
   const [form, setForm] = useState<Omit<KolCollab, 'id'> | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importMsg, setImportMsg] = useState('');
 
   const load = async () => {
     setLoading(true);
@@ -299,7 +306,7 @@ export const BDKol: React.FC = () => {
   const todo = useMemo(
     () =>
       counted
-        .filter(i => i.nextActionDate && i.nextActionDate <= today && i.status !== 'rejected')
+        .filter(i => i.nextActionDate && i.nextActionDate <= today && !['rejected', 'channel_locked'].includes(i.status))
         .sort((a, b) => (a.nextActionDate || '').localeCompare(b.nextActionDate || '')),
     [counted, today]
   );
@@ -308,10 +315,12 @@ export const BDKol: React.FC = () => {
     const m: Record<string, { name: string; total: number; gmv: number; orders: number } & Record<KolStatus, number>> = {};
     counted.forEach(i => {
       const name = (i.staffName || '—').trim();
-      if (!m[name])
-        m[name] = { name, total: 0, gmv: 0, orders: 0, contacted: 0, sample_sent: 0, video_posted: 0, has_orders: 0, rejected: 0 };
+      if (!m[name]) {
+        m[name] = { name, total: 0, gmv: 0, orders: 0 } as any;
+        STATUSES.forEach(s => ((m[name] as any)[s.key] = 0));
+      }
       m[name].total += 1;
-      m[name][i.status] += 1;
+      m[name][i.status] = (m[name][i.status] || 0) + 1;
       m[name].gmv += num(i.gmv);
       m[name].orders += num(i.orders);
     });
@@ -444,6 +453,14 @@ export const BDKol: React.FC = () => {
             {T('Xuất Excel', '导出Excel')}
           </button>
           <button
+            onClick={() => reporter && setImportOpen(true)}
+            disabled={!reporter}
+            title={!reporter ? T('Chọn tên của bạn trước', '请先选择您的姓名') : undefined}
+            className="border border-[#1d6ae5] text-[#1d6ae5] rounded-md px-3 py-2 text-sm bg-white hover:bg-blue-50 disabled:border-slate-300 disabled:text-slate-400 disabled:cursor-not-allowed"
+          >
+            {T('Tải file lên', '上传文件')}
+          </button>
+          <button
             onClick={openNew}
             disabled={!reporter}
             title={!reporter ? T('Chọn tên của bạn trước', '请先选择您的姓名') : undefined}
@@ -528,6 +545,29 @@ export const BDKol: React.FC = () => {
         />
       </div>
 
+      {importMsg && (
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          <span>{importMsg}</span>
+          <button onClick={() => setImportMsg('')} className="text-emerald-700 text-lg leading-none px-1" aria-label="close">×</button>
+        </div>
+      )}
+      {importOpen && (
+        <KocImportDialog
+          reporter={reporter}
+          admin={admin}
+          stores={stores}
+          allItems={allItems}
+          statusLabel={k => statusLabel(k, lang)}
+          checkDuplicates={computeDuplicates}
+          onClose={() => setImportOpen(false)}
+          onDone={async n => {
+            setImportOpen(false);
+            setImportMsg(T(`Đã thêm ${n} dòng từ file. Dòng trùng đỏ hiện trong ô "Trùng – không tính".`, `已从文件新增 ${n} 行。红色重复行显示在“重复 – 不计入”中。`));
+            await load();
+          }}
+        />
+      )}
+
       {loading ? (
         <p className="text-sm text-slate-500">{T('Đang tải...', '加载中...')}</p>
       ) : error ? (
@@ -535,7 +575,7 @@ export const BDKol: React.FC = () => {
       ) : (
         <>
           {/* Status funnel */}
-          <div className="grid grid-cols-2 md:grid-cols-5 xl:grid-cols-10 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-5 xl:grid-cols-7 gap-3">
             {[
               { key: 'all', label: T('Tổng KOL/KOC', '达人总数'), value: counts.total, dot: 'bg-slate-800' },
               ...STATUSES.map(s => ({ key: s.key, label: pick(lang, s.vi, s.zh), value: counts[s.key] || 0, dot: s.dot })),

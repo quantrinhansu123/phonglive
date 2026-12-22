@@ -205,7 +205,16 @@ export interface MenuPermission {
 }
 
 // --- Team BD: hợp tác KOL/KOC ---
-export type KolStatus = 'contacted' | 'sample_sent' | 'video_posted' | 'has_orders' | 'rejected';
+export type KolStatus =
+  | 'contacted'
+  | 'sample_sent'
+  | 'video_posted'
+  | 'live_done'
+  | 'has_orders'
+  | 'overdue'
+  | 'paused'
+  | 'channel_locked'
+  | 'rejected';
 export type CollabType = 'video' | 'live' | 'video_live';
 
 export interface KolCollab {
@@ -230,6 +239,7 @@ export interface KolCollab {
   nextAction?: string; // Việc cần làm tiếp
   nextActionDate?: string; // Hạn (YYYY-MM-DD)
   notes?: string;
+  importedFrom?: string; // Tên file Excel nếu dòng được tải lên từ file
   createdAt?: string;
   updatedAt?: string;
 }

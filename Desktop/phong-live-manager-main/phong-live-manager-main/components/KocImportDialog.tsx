@@ -1,0 +1,367 @@
+import React, { useMemo, useState } from 'react';
+import { createKolCollabsBulk } from '../services/dataService';
+import { KolCollab, KolStatus, Store } from '../types';
+import { pick, useLang } from '../utils/i18n';
+import { downloadKocTemplate, KocParseResult, parseKocFile, plain } from '../utils/kocImport';
+
+/*
+ * Team BD: upload the KOC report sheet so old reports are added to the app.
+ * Only adds new rows; nothing already in the app is changed or deleted.
+ * Rows the same person already uploaded (same KOC ID, store, product and date) are skipped.
+ */
+
+const MAP_KEY = 'kocStoreMap';
+const NONE = '__none';
+
+const loadMap = (): Record<string, string> => {
+  try {
+    return JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {};
+  } catch {
+    return {};
+  }
+};
+const saveMap = (m: Record<string, string>) => {
+  try {
+    localStorage.setItem(MAP_KEY, JSON.stringify(m));
+  } catch {
+    /* ignore */
+  }
+};
+
+const localYmd = (iso?: string) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso.slice(0, 10);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+interface Props {
+  reporter: string;
+  admin: boolean;
+  stores: Store[];
+  allItems: KolCollab[];
+  statusLabel: (k: KolStatus) => string;
+  checkDuplicates: (all: KolCollab[]) => Map<string, { level: 'red' | 'green' }>;
+  onClose: () => void;
+  onDone: (added: number) => void;
+}
+
+export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allItems, statusLabel, checkDuplicates, onClose, onDone }) => {
+  const lang = useLang();
+  const T = (vi: string, zh: string) => pick(lang, vi, zh);
+
+  const [fileName, setFileName] = useState('');
+  const [parsed, setParsed] = useState<KocParseResult | null>(null);
+  const [error, setError] = useState('');
+  const [reading, setReading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [storeMap, setStoreMap] = useState<Record<string, string>>(loadMap);
+
+  const onFile = async (f?: File | null) => {
+    if (!f) return;
+    setError('');
+    setParsed(null);
+    setReading(true);
+    setFileName(f.name);
+    try {
+      const res = parseKocFile(await f.arrayBuffer());
+      if (!res.rows.length) throw new Error(T('File không có dòng nào có KOC ID.', '文件中没有含达人ID的行。'));
+      // Match the shop names in the file to the app's stores (saved choices first, then by name).
+      const m = { ...storeMap };
+      [...new Set(res.rows.map(r => plain(r.storeText)).filter(Boolean))].forEach(p => {
+        if (m[p] && (m[p] === NONE || stores.some(s => s.id === m[p]))) return;
+        const hit =
+          stores.find(s => plain(s.name) === p) ||
+          stores.find(s => plain(s.name).includes(p) || p.includes(plain(s.name)));
+        m[p] = hit ? hit.id : '';
+      });
+      setStoreMap(m);
+      setParsed(res);
+    } catch (e: any) {
+      setError(e?.message || T('Không đọc được file', '无法读取文件'));
+    } finally {
+      setReading(false);
+    }
+  };
+
+  const shopNames = useMemo(() => {
+    if (!parsed) return [] as { text: string; key: string; count: number }[];
+    const c = new Map<string, { text: string; key: string; count: number }>();
+    parsed.rows.forEach(r => {
+      const key = plain(r.storeText);
+      if (!key) return;
+      const x = c.get(key) || { text: r.storeText, key, count: 0 };
+      x.count += 1;
+      c.set(key, x);
+    });
+    return [...c.values()].sort((a, b) => b.count - a.count);
+  }, [parsed]);
+  const unmapped = shopNames.filter(s => !storeMap[s.key]);
+
+  // Build the records that would be added.
+  const plan = useMemo(() => {
+    if (!parsed) return null;
+    const existing = new Set(
+      allItems.map(i => [plain(i.staffName), plain(i.creatorId), i.storeId || '', plain(i.productName), localYmd(i.createdAt)].join('|'))
+    );
+    const seen = new Set<string>();
+    const toAdd: KolCollab[] = [];
+    let already = 0;
+    let repeatInFile = 0;
+    const nowIso = new Date().toISOString();
+    parsed.rows.forEach((r, idx) => {
+      const staff = (admin && r.staffName) || reporter;
+      const mapped = storeMap[plain(r.storeText)];
+      const storeId = mapped && mapped !== NONE ? mapped : '';
+      const key = [plain(staff), plain(r.creatorId), storeId, plain(r.productName), r.date].join('|');
+      if (existing.has(key)) {
+        already += 1;
+        return;
+      }
+      if (seen.has(key)) {
+        repeatInFile += 1;
+        return;
+      }
+      seen.add(key);
+      // Keep the order of the file: each row one second after the previous one on its date.
+      const at = r.date ? new Date(new Date(`${r.date}T09:00:00`).getTime() + idx * 1000).toISOString() : nowIso;
+      const rec: KolCollab = {
+        staffName: staff,
+        creatorId: r.creatorId,
+        creatorName: r.creatorName,
+        creatorType: 'KOC',
+        contactMethod: 'TikTok',
+        contactInfo: '',
+        storeId,
+        productName: r.productName,
+        status: r.status,
+        needsNegotiation: false,
+        price: 0,
+        commissionRate: 0,
+        creatorRequests: '',
+        collabType: r.collabType || 'video',
+        contentLink: r.contentLink,
+        orders: r.orders,
+        gmv: r.gmv,
+        nextAction: '',
+        nextActionDate: '',
+        notes: [r.notes, !storeId && r.storeText ? `Cửa hàng trong file: ${r.storeText}` : ''].filter(Boolean).join(' · '),
+        importedFrom: fileName,
+        createdAt: at,
+        updatedAt: at,
+      };
+      toAdd.push(rec);
+    });
+    // How many of the new rows the duplicate rule would mark red (not counted).
+    const withIds = toAdd.map((x, i) => ({ ...x, id: `__new${i}` }));
+    const dup = checkDuplicates([...allItems, ...withIds]);
+    const red = withIds.filter(x => dup.get(x.id!)?.level === 'red').length;
+    const byStatus = new Map<KolStatus, number>();
+    toAdd.forEach(x => byStatus.set(x.status, (byStatus.get(x.status) || 0) + 1));
+    const dates = toAdd.map(x => localYmd(x.createdAt)).sort();
+    const staffSet = [...new Set(toAdd.map(x => x.staffName))];
+    return { toAdd, already, repeatInFile, red, byStatus, from: dates[0], to: dates[dates.length - 1], staffSet };
+  }, [parsed, storeMap, allItems, reporter, admin, fileName]);
+
+  const save = async () => {
+    if (!plan || !plan.toAdd.length) return;
+    setSaving(true);
+    setError('');
+    try {
+      saveMap(storeMap);
+      const n = await createKolCollabsBulk(plan.toAdd);
+      onDone(n);
+    } catch (e: any) {
+      setError(e?.message || T('Lưu không thành công', '保存失败'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const fmt = (d?: string) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : '—');
+
+  return (
+    <div className="fixed inset-0 z-[60] bg-black/40 flex items-start justify-center overflow-y-auto p-3 md:p-8" onClick={onClose}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-3xl my-4" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+          <h3 className="text-lg font-semibold text-slate-900">{T('Tải file báo cáo KOC', '上传达人报告文件')}</h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-700 text-2xl leading-none px-2" aria-label="close">×</button>
+        </div>
+
+        <div className="p-5 space-y-5 text-sm text-slate-700">
+          <div className="rounded-lg bg-slate-50 border border-slate-200 px-4 py-3 space-y-1">
+            <p>
+              {T('Báo cáo trong file sẽ ghi tên', '文件中的报告将记在')}{' '}
+              <b className="text-slate-900">{reporter}</b>
+              {admin ? T(' (nếu file có cột NHÂN VIÊN thì lấy tên ở cột đó).', '名下（如文件有“员工”列，则按该列记名）。') : T('.', '名下。')}
+            </p>
+            <p className="text-slate-500">
+              {T(
+                'Chỉ thêm dòng mới, không sửa hay xóa dữ liệu đang có. Dòng đã tải lên trước đó sẽ được bỏ qua.',
+                '只新增数据，不会修改或删除已有数据。之前已上传的行会自动跳过。'
+              )}
+            </p>
+            <button type="button" onClick={downloadKocTemplate} className="text-[#1d6ae5] font-medium hover:underline">
+              {T('Tải file mẫu', '下载模板')}
+            </button>
+          </div>
+
+          <label className="block">
+            <span className="font-medium text-slate-800">{T('Chọn file Excel', '选择 Excel 文件')}</span>
+            <input
+              type="file"
+              accept=".xlsx,.xls,.xlsm,.csv"
+              onChange={e => onFile(e.target.files?.[0])}
+              className="mt-1 block w-full text-sm file:mr-3 file:rounded-md file:border-0 file:bg-[#1d6ae5] file:text-white file:px-3 file:py-2 file:cursor-pointer"
+            />
+          </label>
+
+          {reading && <p className="text-slate-500">{T('Đang đọc file...', '正在读取文件...')}</p>}
+          {error && <p className="text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-2">{error}</p>}
+
+          {parsed && plan && (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="border border-slate-200 rounded-lg p-3">
+                  <p className="text-[11px] text-slate-500">{T('Dòng đọc được', '读取行数')}</p>
+                  <p className="text-xl font-semibold tabular-nums">{parsed.rows.length.toLocaleString('vi-VN')}</p>
+                </div>
+                <div className="border border-[#1d6ae5] rounded-lg p-3 bg-blue-50">
+                  <p className="text-[11px] text-slate-500">{T('Sẽ thêm vào app', '将新增')}</p>
+                  <p className="text-xl font-semibold tabular-nums text-[#1d6ae5]">{plan.toAdd.length.toLocaleString('vi-VN')}</p>
+                </div>
+                <div className="border border-slate-200 rounded-lg p-3">
+                  <p className="text-[11px] text-slate-500">{T('Đã có, bỏ qua', '已存在，跳过')}</p>
+                  <p className="text-xl font-semibold tabular-nums">{(plan.already + plan.repeatInFile).toLocaleString('vi-VN')}</p>
+                </div>
+                <div className="border border-rose-200 rounded-lg p-3 bg-rose-50">
+                  <p className="text-[11px] text-slate-500">{T('Trùng đỏ, không tính', '红色重复，不计入')}</p>
+                  <p className="text-xl font-semibold tabular-nums text-rose-700">{plan.red.toLocaleString('vi-VN')}</p>
+                </div>
+              </div>
+
+              <p className="text-slate-600">
+                {T('Từ ngày', '日期')} <b>{fmt(plan.from)}</b> {T('đến', '至')} <b>{fmt(plan.to)}</b>
+                {plan.staffSet.length > 0 && (
+                  <>
+                    {' · '}
+                    {T('Nhân viên', '员工')}: <b>{plan.staffSet.join(', ')}</b>
+                  </>
+                )}
+              </p>
+
+              <div className="flex flex-wrap gap-2">
+                {[...plan.byStatus.entries()]
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([k, n]) => (
+                    <span key={k} className="rounded-full bg-slate-100 px-3 py-1 text-xs">
+                      {statusLabel(k)}: <b className="tabular-nums">{n}</b>
+                    </span>
+                  ))}
+              </div>
+
+              {/* Store matching */}
+              <div>
+                <p className="font-medium text-slate-800 mb-2">
+                  {T('Cửa hàng trong file → cửa hàng trên app', '文件中的店铺 → 系统店铺')}
+                </p>
+                <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                  {shopNames.map(s => (
+                    <div key={s.key} className={`flex flex-col sm:flex-row sm:items-center gap-2 px-3 py-2 ${!storeMap[s.key] ? 'bg-amber-50' : ''}`}>
+                      <span className="flex-1">
+                        {s.text} <span className="text-slate-400 text-xs">· {s.count} {T('dòng', '行')}</span>
+                      </span>
+                      <select
+                        value={storeMap[s.key] || ''}
+                        onChange={e => setStoreMap(m => ({ ...m, [s.key]: e.target.value }))}
+                        className={`border rounded-md px-2 py-1.5 text-sm bg-white sm:w-64 ${!storeMap[s.key] ? 'border-amber-400' : 'border-slate-300'}`}
+                      >
+                        <option value="">{T('— Chọn cửa hàng —', '— 选择店铺 —')}</option>
+                        {stores.map(st => (
+                          <option key={st.id} value={st.id}>
+                            {st.name}
+                          </option>
+                        ))}
+                        <option value={NONE}>{T('Không có trên app (để trống)', '系统中没有（留空）')}</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+                {unmapped.length > 0 && (
+                  <p className="text-amber-700 text-xs mt-2">
+                    {T(
+                      `Còn ${unmapped.length} cửa hàng chưa chọn. Cửa hàng quyết định việc kiểm tra trùng, nên cần chọn đủ trước khi nhập.`,
+                      `还有 ${unmapped.length} 个店铺未选择。店铺影响重复检查，请全部选择后再导入。`
+                    )}
+                  </p>
+                )}
+              </div>
+
+              {(parsed.skippedNoId.length > 0 || parsed.unknownStatus.length > 0) && (
+                <div className="text-xs text-slate-600 space-y-1 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
+                  {parsed.skippedNoId.length > 0 && (
+                    <p>
+                      {T('Bỏ qua dòng không có KOC ID', '跳过没有达人ID的行')}: {parsed.skippedNoId.slice(0, 15).join(', ')}
+                      {parsed.skippedNoId.length > 15 ? ` … (${parsed.skippedNoId.length})` : ''}
+                    </p>
+                  )}
+                  {parsed.unknownStatus.length > 0 && (
+                    <p>
+                      {T('Tiến độ chưa nhận ra, tạm ghi "Đã liên hệ"', '未识别的进度，暂记为“已联系”')}: {parsed.unknownStatus.join(', ')}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Preview */}
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-500">
+                    <tr>
+                      <th className="text-left px-3 py-2">{T('Ngày', '日期')}</th>
+                      <th className="text-left px-3 py-2">KOC ID</th>
+                      <th className="text-left px-3 py-2">{T('Sản phẩm', '商品')}</th>
+                      <th className="text-left px-3 py-2">{T('Cửa hàng', '店铺')}</th>
+                      <th className="text-left px-3 py-2">{T('Tiến độ', '进度')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {plan.toAdd.slice(0, 8).map((r, i) => (
+                      <tr key={i}>
+                        <td className="px-3 py-1.5 whitespace-nowrap">{fmt(localYmd(r.createdAt))}</td>
+                        <td className="px-3 py-1.5">{r.creatorId}</td>
+                        <td className="px-3 py-1.5">{r.productName}</td>
+                        <td className="px-3 py-1.5">{stores.find(s => s.id === r.storeId)?.name || '—'}</td>
+                        <td className="px-3 py-1.5 whitespace-nowrap">{statusLabel(r.status)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {plan.toAdd.length > 8 && (
+                  <p className="px-3 py-2 text-xs text-slate-400">
+                    {T(`… và ${plan.toAdd.length - 8} dòng khác`, `… 以及另外 ${plan.toAdd.length - 8} 行`)}
+                  </p>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 px-5 py-4 border-t border-slate-100">
+          <button onClick={onClose} className="border border-slate-300 rounded-md px-4 py-2 text-sm bg-white hover:bg-slate-50">
+            {T('Hủy', '取消')}
+          </button>
+          <button
+            onClick={save}
+            disabled={!plan || !plan.toAdd.length || unmapped.length > 0 || saving}
+            className="rounded-md px-4 py-2 text-sm bg-[#1d6ae5] text-white hover:bg-[#1659c4] disabled:bg-slate-300 disabled:cursor-not-allowed"
+          >
+            {saving
+              ? T('Đang lưu...', '保存中...')
+              : T(`Thêm ${plan?.toAdd.length || 0} dòng vào app`, `新增 ${plan?.toAdd.length || 0} 行`)}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
