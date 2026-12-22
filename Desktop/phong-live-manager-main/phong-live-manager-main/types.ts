@@ -240,6 +240,7 @@ export interface KolCollab {
   nextActionDate?: string; // Hạn (YYYY-MM-DD)
   notes?: string;
   importedFrom?: string; // Tên file Excel nếu dòng được tải lên từ file
+  reportDate?: string; // Ngày báo cáo YYYY-MM-DD (nhân viên chọn); dùng để tính theo ngày/tháng
   createdAt?: string;
   updatedAt?: string;
 }

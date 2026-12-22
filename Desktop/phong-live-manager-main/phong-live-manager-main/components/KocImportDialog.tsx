@@ -147,6 +147,7 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
         nextActionDate: '',
         notes: [r.notes, !storeId && r.storeText ? `Cửa hàng trong file: ${r.storeText}` : ''].filter(Boolean).join(' · '),
         importedFrom: fileName,
+        reportDate: r.date || undefined,
         createdAt: at,
         updatedAt: at,
       };

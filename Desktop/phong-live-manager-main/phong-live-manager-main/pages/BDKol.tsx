@@ -62,7 +62,8 @@ type Period = string;
 
 /** Report day of an entry = the day it was entered (or the date in the uploaded file), in local time.
  *  Later status changes do not move an entry to another month. */
-export const reportDay = (i: { createdAt?: string; updatedAt?: string }) => {
+export const reportDay = (i: { reportDate?: string; createdAt?: string; updatedAt?: string }) => {
+  if (i.reportDate && /^\d{4}-\d{2}-\d{2}$/.test(i.reportDate)) return i.reportDate;
   const iso = i.createdAt || i.updatedAt || '';
   const d = new Date(iso);
   if (!iso || isNaN(d.getTime())) return iso.slice(0, 10);
@@ -130,6 +131,7 @@ export const computeDuplicates = (all: KolCollab[]): Map<string, DupInfo> => {
 const REPORTER_KEY = 'bdReporterName';
 
 const emptyForm = (staff: string): Omit<KolCollab, 'id'> => ({
+  reportDate: ymd(new Date()),
   staffName: staff,
   creatorId: '',
   creatorName: '',
@@ -409,7 +411,7 @@ export const BDKol: React.FC = () => {
   }, [form, allItems, editingId, dup]);
   const openEdit = (i: KolCollab) => {
     const { id, createdAt, updatedAt, ...rest } = i;
-    setForm({ ...emptyForm(i.staffName), ...rest });
+    setForm({ ...emptyForm(i.staffName), ...rest, reportDate: reportDay(i) });
     setEditingId(id || null);
   };
   const save = async (e: React.FormEvent) => {
@@ -422,6 +424,7 @@ export const BDKol: React.FC = () => {
         creatorId: form.creatorId.trim().replace(/^@/, ''),
         creatorName: form.creatorName.trim(),
         productName: (form.productName || '').trim(),
+        reportDate: form.reportDate || ymd(new Date()),
       };
       if (editingId) await updateKolCollab(editingId, data);
       else await createKolCollab(data);
@@ -1109,6 +1112,23 @@ export const BDKol: React.FC = () => {
                 )}
               </div>
             )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <label className="block">
+                <span className="text-xs text-slate-500">{T('Ngày báo cáo', '报告日期')} *</span>
+                <input
+                  type="date"
+                  required
+                  max={ymd(new Date())}
+                  value={form.reportDate || ''}
+                  onChange={e => set({ reportDate: e.target.value })}
+                  className={inputCls}
+                />
+                <span className="block mt-1 text-[11px] text-slate-400">
+                  {T('Số liệu tính vào tháng của ngày này', '数据计入该日期所在月份')}
+                </span>
+              </label>
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <label className="block">
