@@ -167,19 +167,47 @@ export interface AffiliateVideo {
   com: number; // estimated commission
   from: string; // report period
   to: string;
+  // Creator summary files (达人 list) only: one record per creator, no video id
+  kind?: 'creator';
+  nv?: number; // videos
+  nl?: number; // lives
+  lg?: number; // live GMV
+  vg?: number; // video GMV
+  cg?: number; // product card GMV
 }
 
 export interface ParsedVideos {
-  videos: Record<string, AffiliateVideo>; // key = period_videoId
+  videos: Record<string, AffiliateVideo>; // key = period_videoId, or cr_<creator> for creator files
   from: string;
   to: string;
   rows: number;
+  kind?: 'creator';
 }
 
 /** Period from a file name like "…_20261213-20261219.xlsx" */
+/** Whole month as a period. */
+export const monthPeriod = (ym: string) => {
+  const [y, m] = ym.split('-').map(Number);
+  const last = new Date(y, m, 0).getDate();
+  return { from: `${ym}-01`, to: `${ym}-${String(last).padStart(2, '0')}` };
+};
+
+/** Period from the file name: "…_20261213-20261219", or a month such as "warm_t11", "tháng 11", "T11-2026". */
 export const periodFromName = (name: string): { from: string; to: string } | null => {
   const m = name.match(/(\d{4})(\d{2})(\d{2})\s*[-_~]\s*(\d{4})(\d{2})(\d{2})/);
-  return m ? { from: `${m[1]}-${m[2]}-${m[3]}`, to: `${m[4]}-${m[5]}-${m[6]}` } : null;
+  if (m) return { from: `${m[1]}-${m[2]}-${m[3]}`, to: `${m[4]}-${m[5]}-${m[6]}` };
+  const plainName = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const t = plainName.match(/(?:^|[^a-z])(?:t|thang|th)\s*[._-]?\s*(\d{1,2})(?:\s*[._/-]\s*(\d{4}))?(?!\d)/);
+  if (t) {
+    const mo = Number(t[1]);
+    if (mo >= 1 && mo <= 12) {
+      const now = new Date();
+      // Without a year: this year, or last year if that month has not come yet.
+      const y = t[2] ? Number(t[2]) : mo > now.getMonth() + 1 ? now.getFullYear() - 1 : now.getFullYear();
+      return monthPeriod(`${y}-${String(mo).padStart(2, '0')}`);
+    }
+  }
+  return null;
 };
 
 export const parseVideoFile = async (file: File, period: { from: string; to: string }): Promise<ParsedVideos> => {
@@ -197,8 +225,58 @@ export const parseVideoFile = async (file: File, period: { from: string; to: str
     refq: findCol(header, ['已退款的商品件数', 'Refunded items']),
     com: findCol(header, ['预计佣金', 'Estimated commission']),
   };
+  // Creator summary file (Affiliate Center → 达人 list): one row per creator, no video id.
+  const total = findCol(header, ['达人归因 GMV', 'Creator attributed GMV', 'Affiliate GMV']);
+  if (c.id < 0 && c.creator >= 0 && total >= 0) {
+    const cc = {
+      live: findCol(header, ['达人直播归因 GMV', 'Live attributed GMV']),
+      video: findCol(header, ['联盟视频归因 GMV', 'Affiliate video attributed GMV']),
+      card: findCol(header, ['联盟商品卡归因 GMV', 'Product card attributed GMV']),
+      orders: findCol(header, ['归因订单数', 'Attributed orders']),
+      qty: findCol(header, ['达人归因成交件数', 'Items sold']),
+      refund: findCol(header, ['退款金额', 'Refund amount']),
+      refq: findCol(header, ['已退款的商品件数', 'Refunded items']),
+      com: findCol(header, ['预计佣金', 'Estimated commission']),
+      nv: findCol(header, ['视频数', 'Videos']),
+      nl: findCol(header, ['直播数', 'LIVEs', 'Lives']),
+    };
+    const out: Record<string, AffiliateVideo> = {};
+    for (const r of rows.slice(1)) {
+      const cr = String(r[c.creator] ?? '').trim();
+      if (!cr) continue; // skips the description row
+      const key = fbKey(`cr_${cr.toLowerCase().replace(/^@/, '')}`);
+      const rec: AffiliateVideo = {
+        kind: 'creator',
+        v: '',
+        cr,
+        pd: '',
+        pid: '',
+        gmv: money(r[total]),
+        ord: cc.orders >= 0 ? int(r[cc.orders]) : 0,
+        qty: cc.qty >= 0 ? int(r[cc.qty]) : 0,
+        ref: cc.refund >= 0 ? money(r[cc.refund]) : 0,
+        refq: cc.refq >= 0 ? int(r[cc.refq]) : 0,
+        com: cc.com >= 0 ? money(r[cc.com]) : 0,
+        nv: cc.nv >= 0 ? int(r[cc.nv]) : 0,
+        nl: cc.nl >= 0 ? int(r[cc.nl]) : 0,
+        lg: cc.live >= 0 ? money(r[cc.live]) : 0,
+        vg: cc.video >= 0 ? money(r[cc.video]) : 0,
+        cg: cc.card >= 0 ? money(r[cc.card]) : 0,
+        from: period.from,
+        to: period.to,
+      };
+      // Same creator twice in a file: add up.
+      const prev = out[key];
+      if (prev) {
+        (['gmv', 'ord', 'qty', 'ref', 'refq', 'com', 'nv', 'nl', 'lg', 'vg', 'cg'] as const).forEach(f => ((prev as any)[f] = ((prev as any)[f] || 0) + ((rec as any)[f] || 0)));
+      } else out[key] = rec;
+    }
+    return { videos: out, from: period.from, to: period.to, rows: Object.keys(out).length, kind: 'creator' };
+  }
   if (c.id < 0 || c.creator < 0 || c.gmv < 0) {
-    throw new Error('Không nhận ra file video affiliate (thiếu cột 视频 ID / 达人名称 / GMV).');
+    throw new Error(
+      'Không nhận ra file affiliate. App đọc được 2 loại: danh sách video (có cột 视频 ID) hoặc danh sách nhà sáng tạo (có cột 达人名称 và 达人归因 GMV).'
+    );
   }
   const videos: Record<string, AffiliateVideo> = {};
   for (const r of rows.slice(1)) {

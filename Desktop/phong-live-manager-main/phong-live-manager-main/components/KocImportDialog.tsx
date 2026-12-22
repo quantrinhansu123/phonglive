@@ -56,6 +56,7 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
   const [reading, setReading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [storeMap, setStoreMap] = useState<Record<string, string>>(loadMap);
+  const [fallbackDate, setFallbackDate] = useState('');
 
   const onFile = async (f?: File | null) => {
     if (!f) return;
@@ -101,20 +102,28 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
   // Build the records that would be added.
   const plan = useMemo(() => {
     if (!parsed) return null;
-    const existing = new Set(
-      allItems.map(i => [plain(i.staffName), plain(i.creatorId), i.storeId || '', plain(i.productName), localYmd(i.createdAt)].join('|'))
-    );
+    // Already in the app: same person, KOC ID, store and product, on the same report date.
+    // Rows without a date in the file are matched without the date, so uploading the same file again adds nothing.
+    const existing = new Set<string>();
+    allItems.forEach(i => {
+      const base = [plain(i.staffName), plain(i.creatorId), i.storeId || '', plain(i.productName)].join('|');
+      existing.add(`${base}|${i.reportDate || localYmd(i.createdAt)}`);
+      if (i.importedFrom) existing.add(`${base}|`);
+    });
     const seen = new Set<string>();
     const toAdd: KolCollab[] = [];
     let already = 0;
     let repeatInFile = 0;
     const nowIso = new Date().toISOString();
     parsed.rows.forEach((r, idx) => {
+      const day = r.date || fallbackDate; // rows without a date take the date chosen below
+      if (!day) return;
       const staff = (admin && r.staffName) || reporter;
       const mapped = storeMap[plain(r.storeText)];
       const storeId = mapped && mapped !== NONE ? mapped : '';
-      const key = [plain(staff), plain(r.creatorId), storeId, plain(r.productName), r.date].join('|');
-      if (existing.has(key)) {
+      const base = [plain(staff), plain(r.creatorId), storeId, plain(r.productName)].join('|');
+      const key = `${base}|${day}`;
+      if (existing.has(key) || (!r.date && existing.has(`${base}|`))) {
         already += 1;
         return;
       }
@@ -124,7 +133,7 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
       }
       seen.add(key);
       // Keep the order of the file: each row one second after the previous one on its date.
-      const at = r.date ? new Date(new Date(`${r.date}T09:00:00`).getTime() + idx * 1000).toISOString() : nowIso;
+      const at = new Date(new Date(`${day}T09:00:00`).getTime() + idx * 1000).toISOString();
       const rec: KolCollab = {
         staffName: staff,
         creatorId: r.creatorId,
@@ -147,7 +156,7 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
         nextActionDate: '',
         notes: [r.notes, !storeId && r.storeText ? `Cửa hàng trong file: ${r.storeText}` : ''].filter(Boolean).join(' · '),
         importedFrom: fileName,
-        reportDate: r.date || undefined,
+        reportDate: day,
         createdAt: at,
         updatedAt: at,
       };
@@ -161,8 +170,9 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
     toAdd.forEach(x => byStatus.set(x.status, (byStatus.get(x.status) || 0) + 1));
     const dates = toAdd.map(x => localYmd(x.createdAt)).sort();
     const staffSet = [...new Set(toAdd.map(x => x.staffName))];
-    return { toAdd, already, repeatInFile, red, byStatus, from: dates[0], to: dates[dates.length - 1], staffSet };
-  }, [parsed, storeMap, allItems, reporter, admin, fileName]);
+    const undated = parsed.rows.filter(r => !r.date).length;
+    return { toAdd, already, repeatInFile, red, byStatus, from: dates[0], to: dates[dates.length - 1], staffSet, undated };
+  }, [parsed, storeMap, allItems, reporter, admin, fileName, fallbackDate]);
 
   const save = async () => {
     if (!plan || !plan.toAdd.length) return;
@@ -261,6 +271,27 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
                   ))}
               </div>
 
+              {plan.undated > 0 && (
+                <div className={`rounded-lg border px-4 py-3 ${fallbackDate ? 'border-slate-200 bg-slate-50' : 'border-amber-300 bg-amber-50'}`}>
+                  <p className="font-medium text-slate-800">
+                    {T(`${plan.undated} dòng trong file không có ngày`, `文件中有 ${plan.undated} 行没有日期`)}
+                  </p>
+                  <p className="text-xs text-slate-600 mt-1">
+                    {T(
+                      'Chọn ngày báo cáo cho các dòng này. Số liệu sẽ tính vào tháng của ngày đó. Nếu là báo cáo của nhiều tháng, hãy thêm cột NGÀY THÁNG vào file rồi tải lại.',
+                      '请为这些行选择报告日期，数据将计入该日期所在月份。如包含多个月份的报告，请在文件中添加“日期”列后重新上传。'
+                    )}
+                  </p>
+                  <input
+                    type="date"
+                    max={localYmd(new Date().toISOString())}
+                    value={fallbackDate}
+                    onChange={e => setFallbackDate(e.target.value)}
+                    className="mt-2 border border-slate-300 rounded-md px-2 py-1.5 text-sm bg-white"
+                  />
+                </div>
+              )}
+
               {/* Store matching */}
               <div>
                 <p className="font-medium text-slate-800 mb-2">
@@ -354,7 +385,7 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
           </button>
           <button
             onClick={save}
-            disabled={!plan || !plan.toAdd.length || unmapped.length > 0 || saving}
+            disabled={!plan || !plan.toAdd.length || unmapped.length > 0 || saving || (plan.undated > 0 && !fallbackDate)}
             className="rounded-md px-4 py-2 text-sm bg-[#1d6ae5] text-white hover:bg-[#1659c4] disabled:bg-slate-300 disabled:cursor-not-allowed"
           >
             {saving

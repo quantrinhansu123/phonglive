@@ -46,7 +46,7 @@ export const plain = (s: unknown) =>
 const STATUS_WORDS: [RegExp, KolStatus][] = [
   [/^da lien he|^lien he/, 'contacted'],
   [/gui mau/, 'sample_sent'],
-  [/len video|^video/, 'video_posted'],
+  [/len video|ra video|len clip|ra clip|da dang|^video/, 'video_posted'],
   [/da live|^live/, 'live_done'],
   [/ra don/, 'has_orders'],
   [/qua han|overdue/, 'overdue'],
@@ -71,7 +71,20 @@ const findCol = (header: string[], tests: RegExp[]) => {
 };
 
 const pad = (n: number) => String(n).padStart(2, '0');
-const toYmd = (v: unknown): string => {
+/** Day-first (Vietnam) or month-first (Google Sheets / US) dates, decided once per file. */
+type DateOrder = 'dmy' | 'mdy';
+const detectOrder = (vals: unknown[]): DateOrder => {
+  let dmy = 0;
+  let mdy = 0;
+  vals.forEach(v => {
+    const m = String(v ?? '').trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
+    if (!m) return;
+    if (+m[1] > 12) dmy++;
+    else if (+m[2] > 12) mdy++;
+  });
+  return mdy > dmy ? 'mdy' : 'dmy';
+};
+const toYmd = (v: unknown, order: DateOrder = 'dmy'): string => {
   if (v === null || v === undefined || v === '') return '';
   if (typeof v === 'number' && v > 20000 && v < 80000) {
     const d = XLSX.SSF.parse_date_code(v);
@@ -80,8 +93,11 @@ const toYmd = (v: unknown): string => {
   const s = String(v).trim();
   let m = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (m) return `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
-  m = s.match(/(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/); // day first, as written in Vietnam
-  if (m) return `${m[3]}-${pad(+m[2])}-${pad(+m[1])}`;
+  m = s.match(/(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
+  if (m) {
+    const [d, mo] = order === 'mdy' ? [+m[2], +m[1]] : [+m[1], +m[2]];
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return `${m[3]}-${pad(mo)}-${pad(d)}`;
+  }
   return '';
 };
 const money = (v: unknown) => {
@@ -113,7 +129,7 @@ export const parseKocFile = (data: ArrayBuffer): KocParseResult => {
     if (hIdx < 0) continue;
     const header = grid[hIdx].map(plain);
     const col = {
-      date: findCol(header, [/^ngay/, /date/]),
+      date: findCol(header, [/^ngay/, /ngay (bao cao|nhap|lien he|thang)/, /thoi gian/, /date/, /^thang/]),
       id: findCol(header, [/koc id|kol id|id koc|id kol/, /\bid\b/]),
       name: findCol(header, [/ten koc|ten kol|ten kenh/]),
       type: findCol(header, [/video ?\/ ?live|hinh thuc/]),
@@ -131,11 +147,12 @@ export const parseKocFile = (data: ArrayBuffer): KocParseResult => {
     const rows: KocRow[] = [];
     const skippedNoId: number[] = [];
     const unknown = new Set<string>();
+    const order = col.date >= 0 ? detectOrder(grid.slice(hIdx + 1).map(r => r[col.date])) : 'dmy';
     let lastDate = '';
     for (let i = hIdx + 1; i < grid.length; i++) {
       const r = grid[i];
       const rowNo = i + 1;
-      const d = toYmd(get(r, col.date));
+      const d = toYmd(get(r, col.date), order);
       if (d) lastDate = d;
       const id = String(get(r, col.id) ?? '').trim().replace(/^@/, '');
       const product = String(get(r, col.product) ?? '').trim();

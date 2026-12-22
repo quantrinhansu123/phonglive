@@ -22,6 +22,7 @@ import {
   parseOrdersFile,
   parseVideoFile,
   periodFromName,
+  monthPeriod,
   ShopOrderLine,
 } from '../utils/shopImport';
 import { computeDuplicates, reportDay } from './BDKol';
@@ -83,6 +84,7 @@ export const MonthlySummary: React.FC = () => {
   const [busy, setBusy] = useState('');
   const [liveStoreOpen, setLiveStoreOpen] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const autoMonthDone = useRef(false);
 
   const load = async () => {
     setLoading(true);
@@ -90,8 +92,8 @@ export const MonthlySummary: React.FC = () => {
     try {
       const [st, o, v, pr, rp, k, up] = await Promise.all([
         fetchStores().catch(() => [] as Store[]),
-        fetchShopOrders(month).catch(() => ({})),
-        fetchAffiliateVideos(month).catch(() => ({})),
+        fetchShopOrders(month, storeFilter !== 'all' ? storeFilter : undefined).catch(() => ({})),
+        fetchAffiliateVideos(month, storeFilter !== 'all' ? storeFilter : undefined).catch(() => ({})),
         fetchShopProducts().catch(() => ({})),
         fetchLiveReports().catch(() => [] as LiveReport[]),
         fetchKolCollabs().catch(() => [] as KolCollab[]),
@@ -104,6 +106,15 @@ export const MonthlySummary: React.FC = () => {
       setReports(rp);
       setKols(k);
       setUploads(up);
+      // First visit: if this month has no uploaded file yet, open the latest month that has one.
+      if (!autoMonthDone.current) {
+        autoMonthDone.current = true;
+        const has = (m: string) => up.some((u: any) => (u.to || '').slice(0, 7) === m || (u.from || '').slice(0, 7) === m);
+        if (!has(month)) {
+          const latest = up.map((u: any) => (u.to || '').slice(0, 7)).filter(Boolean).sort().pop();
+          if (latest && latest !== month) setMonth(latest);
+        }
+      }
     } catch (e: any) {
       setError(e?.message || 'Error');
     } finally {
@@ -112,7 +123,7 @@ export const MonthlySummary: React.FC = () => {
   };
   useEffect(() => {
     load();
-  }, [month]);
+  }, [month, storeFilter]);
 
   const storeName = (id: string) => stores.find(s => s.id === id)?.name || id;
   const storeIds = useMemo(() => {
@@ -272,17 +283,21 @@ export const MonthlySummary: React.FC = () => {
     const storesWithFile = new Set(storeIds.filter(sid => Object.keys(videos[sid] || {}).length > 0));
     // From the affiliate video files of the month
     const file: Record<string, { name: string; gmv: number; orders: number; refund: number; videos: number; stores: Set<string> }> = {};
-    storeIds.forEach(sid =>
-      Object.values(videos[sid] || {}).forEach(v => {
+    storeIds.forEach(sid => {
+      // If a store has a creator summary file for the month, use it alone (it already includes every video),
+      // so a video list uploaded for the same month is not counted twice.
+      const all = Object.values(videos[sid] || {});
+      const useCreators = all.some(v => v.kind === 'creator');
+      all.filter(v => (useCreators ? v.kind === 'creator' : v.kind !== 'creator')).forEach(v => {
         const h = handle(v.cr);
         const x = (file[h] ||= { name: v.cr, gmv: 0, orders: 0, refund: 0, videos: 0, stores: new Set() });
         x.gmv += v.gmv;
         x.orders += v.ord;
         x.refund += v.ref;
-        x.videos += 1;
+        x.videos += v.kind === 'creator' ? v.nv || 0 : 1;
         x.stores.add(sid);
-      })
-    );
+      });
+    });
     // From the orders files: video-channel orders by creator handle (gross, before cancellations)
     const ord: Record<string, { gross: number; net: number }> = {};
     lines.forEach(l => {
@@ -371,7 +386,8 @@ export const MonthlySummary: React.FC = () => {
         setBusy(T('Đang đọc file video affiliate…', '正在读取达人视频文件…'));
         const parsed = await parseVideoFile(upload.file, period);
         const m = period.to.slice(0, 7);
-        setBusy(T(`Đang lưu ${parsed.rows} video…`, `正在保存 ${parsed.rows} 条视频…`));
+        const unit = parsed.kind === 'creator' ? T('nhà sáng tạo', '位达人') : T('video', '条视频');
+        setBusy(T(`Đang lưu ${parsed.rows} ${unit}…`, `正在保存 ${parsed.rows} ${unit}…`));
         await saveAffiliateVideos(m, upload.storeId, parsed.videos);
         await logShopUpload({
           kind: 'videos',
@@ -382,7 +398,13 @@ export const MonthlySummary: React.FC = () => {
           rows: parsed.rows,
           by: localStorage.getItem('currentUser') || '',
         });
-        alert(T(`Đã cập nhật ${parsed.rows} video (${fmtDay(period.from)}–${fmtDay(period.to)}).`, `已更新 ${parsed.rows} 条视频（${fmtDay(period.from)}–${fmtDay(period.to)}）。`));
+        const gmvTotal = Object.values(parsed.videos).reduce((a, v) => a + (v.gmv || 0), 0);
+        alert(
+          T(
+            `Đã cập nhật ${parsed.rows} ${unit} (${fmtDay(period.from)}–${fmtDay(period.to)}), tổng GMV ${gmvTotal.toLocaleString('vi-VN')} ₫.`,
+            `已更新 ${parsed.rows} ${unit}（${fmtDay(period.from)}–${fmtDay(period.to)}），GMV 合计 ${gmvTotal.toLocaleString('vi-VN')} ₫。`
+          )
+        );
         if (m !== month) setMonth(m);
       }
       setUpload(null);
@@ -516,12 +538,24 @@ export const MonthlySummary: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="month"
+          <select
             value={month}
-            onChange={e => e.target.value && setMonth(e.target.value)}
-            className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white"
-          />
+            onChange={e => setMonth(e.target.value)}
+            className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white font-medium"
+          >
+            {[...new Set([month, ymNow(), ...uploads.flatMap((u: any) => [(u.from || '').slice(0, 7), (u.to || '').slice(0, 7)]).filter(Boolean)])]
+              .sort()
+              .reverse()
+              .map(m => {
+                const n = uploads.filter((u: any) => (u.to || '').slice(0, 7) === m || (u.from || '').slice(0, 7) === m).length;
+                return (
+                  <option key={m} value={m}>
+                    {lang === 'zh' ? `${m.slice(0, 4)}年${Number(m.slice(5, 7))}月` : `Tháng ${m.slice(5, 7)}/${m.slice(0, 4)}`}
+                    {n ? T(` · ${n} file`, ` · ${n} 个文件`) : T(' · chưa có file', ' · 无文件')}
+                  </option>
+                );
+              })}
+          </select>
           <select value={storeFilter} onChange={e => setStoreFilter(e.target.value)} className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
             <option value="all">{T('Tất cả cửa hàng', '所有店铺')}</option>
             {stores.map(s => (
@@ -571,7 +605,7 @@ export const MonthlySummary: React.FC = () => {
               },
               { label: T('Doanh thu thực', '实际销售额'), value: `${short(summary.net)} ₫`, sub: T(`${pct(summary.net, summary.gross).toFixed(1)}% tổng tiền hàng`, `占订单总额 ${pct(summary.net, summary.gross).toFixed(1)}%`), strong: true },
               {
-                label: T('GMV video affiliate', '达人视频GMV'),
+                label: T('GMV affiliate (KOC)', '达人带货GMV'),
                 value: `${short(kolCompare.fileTotal)} ₫`,
                 sub: T(`${kolCompare.creators} KOC · hoàn ${short(kolCompare.fileRefund)}`, `${kolCompare.creators} 位达人 · 退款 ${short(kolCompare.fileRefund)}`),
               },
@@ -910,8 +944,8 @@ export const MonthlySummary: React.FC = () => {
                     '从卖家中心导出的订单文件。重复上传同一周会更新最新的取消/退款状态。不保存买家信息。'
                   )
                 : T(
-                    'File Video Analysis từ Affiliate Center. Khoảng ngày lấy theo tên file (…_YYYYMMDD-YYYYMMDD).',
-                    '联盟中心的视频分析文件，日期范围取自文件名（…_YYYYMMDD-YYYYMMDD）。'
+                    'File từ Affiliate Center: danh sách video (Video Analysis) hoặc danh sách nhà sáng tạo (达人名称, 达人归因 GMV…). Khoảng ngày lấy theo tên file (…_20261213-20261219 hoặc …_t11); không có thì lấy tháng đang xem, kiểm tra lại bên dưới.',
+                    '联盟中心文件：视频列表（视频分析）或达人列表（达人名称、达人归因 GMV…）。日期范围取自文件名（…_20261213-20261219 或 …_t11），否则取当前查看的月份，请在下方核对。'
                   )}
             </p>
             <label className="block">
@@ -936,7 +970,8 @@ export const MonthlySummary: React.FC = () => {
                 accept=".xlsx,.xls,.csv"
                 onChange={e => {
                   const f = e.target.files?.[0] || null;
-                  const p = f ? periodFromName(f.name) : null;
+                  // Period from the file name; otherwise the month being viewed (change it below if needed).
+                  const p = f ? periodFromName(f.name) || (upload.kind === 'videos' ? monthPeriod(month) : null) : null;
                   setUpload(u => (u ? { ...u, file: f, from: p?.from || u.from, to: p?.to || u.to } : u));
                 }}
                 className="block w-full text-sm"

@@ -3,6 +3,7 @@ import {
   createKolCollab,
   deleteKolCollab,
   deleteKolCollabsBulk,
+  setKolReportDates,
   fetchKolCollabs,
   fetchPersonnel,
   fetchProducts,
@@ -62,8 +63,21 @@ type Period = string;
 
 /** Report day of an entry = the day it was entered (or the date in the uploaded file), in local time.
  *  Later status changes do not move an entry to another month. */
-export const reportDay = (i: { reportDate?: string; createdAt?: string; updatedAt?: string }) => {
+/** Rows uploaded from a file that had no date: the app only knows the upload time, not the report date.
+ *  They return '' from reportDay, so they are not counted in any month until a report date is set. */
+export const isUndatedImport = (i: { id?: string; importedFrom?: string; reportDate?: string; createdAt?: string }) => {
+  if (!i.importedFrom || i.reportDate) return false;
+  const m = (i.id || '').match(/^x([0-9a-z]+)_\d+$/);
+  if (!m) return false;
+  const uploadedAt = parseInt(m[1], 36);
+  const created = new Date(i.createdAt || '').getTime();
+  // Dated rows were saved at 09:00 of their report day; undated ones at the moment of upload.
+  return Math.abs(created - uploadedAt) < 5 * 60 * 1000;
+};
+
+export const reportDay = (i: { id?: string; importedFrom?: string; reportDate?: string; createdAt?: string; updatedAt?: string }) => {
   if (i.reportDate && /^\d{4}-\d{2}-\d{2}$/.test(i.reportDate)) return i.reportDate;
+  if (isUndatedImport(i)) return '';
   const iso = i.createdAt || i.updatedAt || '';
   const d = new Date(iso);
   if (!iso || isNaN(d.getTime())) return iso.slice(0, 10);
@@ -199,6 +213,7 @@ export const BDKol: React.FC = () => {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [batchesOpen, setBatchesOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [bulkDate, setBulkDate] = useState('');
 
   const load = async () => {
     setLoading(true);
@@ -262,6 +277,7 @@ export const BDKol: React.FC = () => {
   const inPeriod = (i: KolCollab) => {
     if (period === 'all') return true;
     const d = reportDay(i);
+    if (period === 'nodate') return !d;
     if (!d) return false;
     if (period === 'today') return d === today;
     if (period === '7d') {
@@ -292,6 +308,7 @@ export const BDKol: React.FC = () => {
     });
     return [...set].sort().reverse();
   }, [items, today]);
+  const undatedCount = useMemo(() => items.filter(i => !reportDay(i)).length, [items]);
 
   const byMonth = useMemo(() => {
     const m: Record<string, { month: string; total: number; dup: number; gmv: number; orders: number } & Record<string, number>> = {};
@@ -525,6 +542,23 @@ export const BDKol: React.FC = () => {
       return n;
     });
 
+  const bulkSetDate = async () => {
+    const list = items.filter(i => i.id && selected.has(i.id));
+    if (!list.length || !bulkDate) return;
+    if (!confirm(T(`Đặt ngày báo cáo ${fmtDay(bulkDate)}/${bulkDate.slice(0, 4)} cho ${list.length} dòng?`, `将 ${list.length} 行的报告日期设为 ${bulkDate}？`))) return;
+    setDeleting(true);
+    try {
+      await setKolReportDates(list.map(i => i.id!), bulkDate);
+      setSelected(new Set());
+      setImportMsg(T(`Đã đặt ngày báo cáo cho ${list.length} dòng. Các dòng này giờ tính vào tháng ${monthLabel(bulkDate.slice(0, 7))}.`, `已为 ${list.length} 行设置报告日期，计入 ${bulkDate.slice(0, 7)}。`));
+      await load();
+    } catch {
+      alert(T('Cập nhật không thành công, hãy thử lại.', '更新失败，请重试。'));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   /** Deletes rows after confirmation; a backup Excel of exactly those rows is downloaded first. */
   const bulkDelete = async (rows: KolCollab[], what: string) => {
     const list = rows.filter(r => r.id);
@@ -640,6 +674,11 @@ export const BDKol: React.FC = () => {
           <option value="today">{T('Hôm nay', '今天')}</option>
           <option value="7d">{T('7 ngày qua', '近7天')}</option>
           <option value="all">{T('Tất cả thời gian', '全部时间')}</option>
+          {undatedCount > 0 && (
+            <option value="nodate">
+              {T(`Chưa có ngày báo cáo (${undatedCount}) – không tính`, `无报告日期（${undatedCount}）– 不计入`)}
+            </option>
+          )}
         </select>
         {admin && (
           <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
@@ -667,6 +706,19 @@ export const BDKol: React.FC = () => {
         />
       </div>
 
+      {undatedCount > 0 && period !== 'nodate' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <span>
+            {T(
+              `Có ${undatedCount} dòng tải từ file không có ngày, nên chưa được tính vào tháng nào. Cần đặt ngày báo cáo, hoặc xóa lần tải đó rồi tải lại file có cột NGÀY THÁNG.`,
+              `有 ${undatedCount} 行从无日期的文件上传，尚未计入任何月份。请设置报告日期，或删除该次上传后重新上传带“日期”列的文件。`
+            )}
+          </span>
+          <button onClick={() => setPeriod('nodate')} className="rounded-md px-3 py-1.5 bg-white border border-amber-300 hover:bg-amber-100 whitespace-nowrap">
+            {T('Xem các dòng này', '查看这些行')}
+          </button>
+        </div>
+      )}
       {importMsg && (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           <span>{importMsg}</span>
@@ -875,10 +927,12 @@ export const BDKol: React.FC = () => {
                   {byMonth.map(r => (
                     <tr
                       key={r.month}
-                      onClick={() => r.month !== '—' && setPeriod(r.month)}
+                      onClick={() => setPeriod(r.month === '—' ? 'nodate' : r.month)}
                       className={`border-b border-slate-100 last:border-0 cursor-pointer hover:bg-slate-50 ${period === r.month ? 'bg-blue-50' : ''}`}
                     >
-                      <td className="py-2.5 pr-2 font-medium text-slate-900 whitespace-nowrap">{r.month === '—' ? '—' : monthLabel(r.month)}</td>
+                      <td className="py-2.5 pr-2 font-medium text-slate-900 whitespace-nowrap">
+                        {r.month === '—' ? <span className="text-amber-700">{T('Chưa có ngày', '无日期')}</span> : monthLabel(r.month)}
+                      </td>
                       <td className="py-2.5 px-2 text-right font-semibold">{r.total}</td>
                       {STATUSES.map(s => (
                         <td key={s.key} className="py-2.5 px-2 text-right text-slate-600">{r[s.key] || '·'}</td>
@@ -912,6 +966,21 @@ export const BDKol: React.FC = () => {
                   </span>
                   <button onClick={() => setSelected(new Set())} className="border border-slate-300 rounded-md px-3 py-1.5 bg-white hover:bg-slate-50">
                     {T('Bỏ chọn', '取消选择')}
+                  </button>
+                  <input
+                    type="date"
+                    max={today}
+                    value={bulkDate}
+                    onChange={e => setBulkDate(e.target.value)}
+                    className="border border-slate-300 rounded-md px-2 py-1 bg-white"
+                    title={T('Ngày báo cáo', '报告日期')}
+                  />
+                  <button
+                    disabled={deleting || !bulkDate}
+                    onClick={bulkSetDate}
+                    className="rounded-md px-3 py-1.5 border border-[#1d6ae5] text-[#1d6ae5] bg-white hover:bg-blue-50 disabled:border-slate-300 disabled:text-slate-400"
+                  >
+                    {T('Đặt ngày báo cáo', '设置报告日期')}
                   </button>
                   <button
                     disabled={deleting}
