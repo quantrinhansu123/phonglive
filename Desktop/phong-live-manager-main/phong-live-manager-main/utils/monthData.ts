@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fetchAffiliateVideos, fetchShopOrders, fetchShopSummary, fetchShopUploads, saveShopSummary } from '../services/dataService';
 import type { AffiliateVideo, ShopOrderLine } from './shopImport';
-import { StoreMonthSummary, summarizeLines } from './shopSummary';
+import { isCurrent, StoreMonthSummary, summarizeLines } from './shopSummary';
 
 /*
  * One place that reads a month's store files (order totals + affiliate) for the Dashboard and
@@ -96,7 +96,7 @@ export const useMonthStoreData = (month: string, enabled = true) => {
       });
       for (const sid of need) {
         if (stop) return;
-        if (s[sid]) continue;
+        if (isCurrent(s[sid])) continue;
         setBusy(true);
         try {
           const o = await fetchShopOrders(month, sid);

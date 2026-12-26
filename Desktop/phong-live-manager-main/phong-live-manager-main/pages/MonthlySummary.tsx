@@ -28,7 +28,7 @@ import {
   ShopOrderLine,
 } from '../utils/shopImport';
 import { computeDuplicates, reportDay } from './BDKol';
-import { summarizeLines } from '../utils/shopSummary';
+import { isCurrent, summarizeLines } from '../utils/shopSummary';
 
 /* ------------------------------------------------------------------ */
 
@@ -110,7 +110,7 @@ export const MonthlySummary: React.FC = () => {
         .then(sum => {
           Object.entries(o as Record<string, Record<string, ShopOrderLine>>).forEach(([sid, recs]) => {
             const list = Object.values(recs || {});
-            if (!list.length || (sum as any)[sid]?.lines === list.length) return;
+            if (!list.length || ((sum as any)[sid]?.lines === list.length && isCurrent((sum as any)[sid]))) return;
             saveShopSummary(month, sid, summarizeLines(list)).catch(() => {});
           });
         });

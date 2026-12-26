@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
-import { fetchAffiliateVideos, fetchShopOrders, fetchShopSummary, fetchShopUploads, fetchWholesale, saveShopSummary } from '../services/dataService';
-import { KolCollab, LiveReport, Personnel, VideoMetric, WholesaleOrder } from '../types';
+import { fetchAffiliateVideos, fetchProducts, fetchShopAccounts, fetchShopOrders, fetchShopSummary, fetchShopProducts, fetchShopUploads, fetchSkuMap, fetchWholesale, saveShopSummary } from '../services/dataService';
+import { attributeKoc } from '../utils/kocAttribution';
+import { KolCollab, LiveReport, Personnel, Product, VideoMetric, WholesaleOrder } from '../types';
 import { computeDuplicates, reportDay } from '../pages/BDKol';
 import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { pick, useLang } from '../utils/i18n';
 import type { AffiliateVideo, ShopOrderLine } from '../utils/shopImport';
-import { summarizeLines } from '../utils/shopSummary';
+import { isCurrent, summarizeLines } from '../utils/shopSummary';
 import { storeRevenue } from '../utils/monthData';
 
 /*
@@ -19,6 +20,11 @@ import { storeRevenue } from '../utils/monthData';
  */
 
 const num = (v: unknown) => Number(v) || 0;
+const affRecordsSum = (recs: Record<string, AffiliateVideo> | undefined, add: (g: number) => void) => {
+  const all = Object.values(recs || {});
+  const useCreators = all.some(v => v.kind === 'creator');
+  all.filter(v => (useCreators ? v.kind === 'creator' : v.kind !== 'creator')).forEach(v => add(Number(v.gmv) || 0));
+};
 const handle = (s?: string) => (s || '').trim().toLowerCase().replace(/^@/, '').replace(/\s+/g, '');
 const prevMonth = (m: string) => {
   const [y, mo] = m.split('-').map(Number);
@@ -58,8 +64,13 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
 
   const [uploads, setUploads] = useState<any[] | null>(null);
   const [wholesale, setWholesale] = useState<WholesaleOrder[]>([]);
+  const [attCfg, setAttCfg] = useState<{ products: Product[]; skuMap: Record<string, string>; accounts: Record<string, string[]>; titles: Record<string, string> }>({ products: [], skuMap: {}, accounts: {}, titles: {} });
   useEffect(() => {
-    if (showCompany) fetchWholesale().then(setWholesale).catch(() => setWholesale([]));
+    if (!showCompany) return;
+    fetchWholesale().then(setWholesale).catch(() => setWholesale([]));
+    Promise.all([fetchProducts().catch(() => []), fetchSkuMap().catch(() => ({})), fetchShopAccounts().catch(() => ({})), fetchShopProducts().catch(() => ({}))]).then(([products, skuMap, accounts, titles]) =>
+      setAttCfg({ products, skuMap, accounts, titles: titles || {} })
+    );
   }, [showCompany]);
   const [busy, setBusy] = useState('');
   useEffect(() => {
@@ -86,7 +97,7 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
         });
         for (const sid of need) {
           if (stop) return;
-          if (sum[sid]) continue;
+          if (isCurrent(sum[sid])) continue;
           setBusy(T('Đang tổng hợp file đơn hàng (chỉ lần đầu)…', '正在汇总订单文件（仅首次）…'));
           try {
             const o = await fetchShopOrders(m, sid);
@@ -148,10 +159,26 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
       p.video += num(v.sales);
       p.clips += 1;
     });
-    // Affiliate: the store's affiliate file when uploaded, otherwise what Team BD entered.
-    const withFile = new Set<string>();
+    // KOC revenue per BD person: stores whose order file has per-order creator + SKU detail are split
+    // order by order (same as "Đối soát doanh thu KOC"); otherwise the affiliate file, otherwise what BD entered.
+    const detailed = Object.keys(shop[m] || {}).filter(sid => storeOk(sid) && (shop[m] as any)[sid]?.cs);
+    if (detailed.length) {
+      const red = new Set(kols.filter(k => k.id && owners.dup.get(k.id)?.level === 'red').map(k => k.id!));
+      const at = attributeKoc(shop[m] as any, detailed, kols, red, attCfg.products, attCfg.skuMap, attCfg.accounts, attCfg.titles);
+      Object.values(at.staff).forEach(r => {
+        const p = add(r.staff);
+        p.aff += r.net;
+        r.kocs.forEach(h => p.kocs.add(h));
+      });
+    }
+    const withFile = new Set<string>(detailed);
     Object.entries(aff[m] || {}).forEach(([sid, recs]) => {
       if (!storeOk(sid)) return;
+      if (detailed.includes(sid)) {
+        // KOC total for the store still comes from the affiliate file; people are counted above
+        affRecordsSum(recs, g => (src.aff += g));
+        return;
+      }
       const all = Object.values(recs || {});
       if (!all.length) return;
       withFile.add(sid);
@@ -183,7 +210,7 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
     return { src, people, withFile: withFile.size };
   };
 
-  const cur = useMemo(() => compute(month), [month, reports, kols, videos, aff, owners, selectedStore]);
+  const cur = useMemo(() => compute(month), [month, reports, kols, videos, aff, owners, selectedStore, shop, attCfg]);
   const nowYm = (() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;

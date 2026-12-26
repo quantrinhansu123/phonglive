@@ -14,7 +14,14 @@ export interface ChannelTotals {
   net: number; // gross − cancel − refund
 }
 
+/** Version of the stored totals; older ones are rebuilt from the order lines. */
+export const SUMMARY_VERSION = 2;
+
+/** Revenue of one creator account for one SKU: [creator, sku, gross, net, orders, channel] */
+export type CreatorSku = [string, string, number, number, number, string];
+
 export interface StoreMonthSummary {
+  v?: number;
   lines: number; // number of order lines it was built from (rebuilt when this changes)
   orders: number;
   gross: number;
@@ -26,8 +33,11 @@ export interface StoreMonthSummary {
   from: string;
   to: string;
   ch: Record<'live' | 'video' | 'card' | 'other', ChannelTotals>;
+  cs?: CreatorSku[]; // per creator account (达人) and SKU: who sold what
   at: string;
 }
+
+export const isCurrent = (s?: StoreMonthSummary | null) => !!s && (s.v || 0) >= SUMMARY_VERSION;
 
 export const summarizeLines = (lines: ShopOrderLine[]): StoreMonthSummary => {
   const all = new Set<string>();
@@ -40,6 +50,7 @@ export const summarizeLines = (lines: ShopOrderLine[]): StoreMonthSummary => {
     card: { orders: 0, gross: 0, cancel: 0, refund: 0, net: 0 },
     other: { orders: 0, gross: 0, cancel: 0, refund: 0, net: 0 },
   };
+  const cs = new Map<string, { cr: string; sku: string; g: number; n: number; o: Set<string>; ch: string }>();
   let gross = 0;
   let cancel = 0;
   let refund = 0;
@@ -54,6 +65,14 @@ export const summarizeLines = (lines: ShopOrderLine[]): StoreMonthSummary => {
     c.gross += l.a;
     if (l.d && (!from || l.d < from)) from = l.d;
     if (l.d && (!to || l.d > to)) to = l.d;
+    if (l.cr) {
+      const k = `${l.cr}\u0000${l.sku}`;
+      const c = cs.get(k) || { cr: l.cr, sku: l.sku || '', g: 0, n: 0, o: new Set<string>(), ch: l.ch };
+      c.g += l.a;
+      if (l.x !== 'cancel') c.n += l.a - (l.ra || 0);
+      c.o.add(l.o);
+      cs.set(k, c);
+    }
     if (l.x === 'cancel') {
       cancelOrders.add(l.o);
       cancel += l.a;
@@ -69,6 +88,8 @@ export const summarizeLines = (lines: ShopOrderLine[]): StoreMonthSummary => {
     ch[k].net = ch[k].gross - ch[k].cancel - ch[k].refund;
   });
   return {
+    v: SUMMARY_VERSION,
+    cs: [...cs.values()].map(c => [c.cr, c.sku, Math.round(c.g), Math.round(c.n), c.o.size, c.ch] as CreatorSku),
     lines: lines.length,
     orders: all.size,
     gross,

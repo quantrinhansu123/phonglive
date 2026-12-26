@@ -853,3 +853,25 @@ export const deleteWholesaleFiles = async (ids: string[]) => {
     headers: { 'Content-Type': 'application/json' },
   });
 };
+
+/* Ghép mã SKU của cửa hàng (file đơn hàng) với Danh mục sản phẩm: sku_map/{sku} = productId */
+export const fetchSkuMap = (): Promise<Record<string, string>> => getJson('sku_map').then(d => d || {});
+export const saveSkuMap = async (patch: Record<string, string | null>) => {
+  const res = await fetch(`${FIREBASE_URL}/sku_map.json`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('Lưu không thành công');
+};
+
+/* Tài khoản TikTok của chính cửa hàng (shop tự live / tự đăng video, không phải KOC): shop_accounts/{storeId} = [handle…] */
+export const fetchShopAccounts = (): Promise<Record<string, string[]>> => getJson('shop_accounts').then(d => d || {});
+export const saveShopAccounts = async (storeId: string, handles: string[]) => {
+  const res = await fetch(`${FIREBASE_URL}/shop_accounts/${storeId}.json`, {
+    method: 'PUT',
+    body: JSON.stringify(handles),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('Lưu không thành công');
+};
