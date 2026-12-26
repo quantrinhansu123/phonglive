@@ -286,6 +286,11 @@ export const BDKol: React.FC = () => {
     if (period === 'nodate') return !d;
     if (!d) return false;
     if (period === 'today') return d === today;
+    if (period.startsWith('d:')) return d === period.slice(2); // one chosen day
+    if (period.startsWith('r:')) {
+      const [from, to] = period.slice(2).split('_');
+      return (!from || d >= from) && (!to || d <= to);
+    }
     if (period === '7d') {
       const from = new Date();
       from.setDate(from.getDate() - 6);
@@ -316,6 +321,27 @@ export const BDKol: React.FC = () => {
     return [...set].sort().reverse();
   }, [items, today]);
   const undatedCount = useMemo(() => items.filter(i => !reportDay(i)).length, [items]);
+
+  // Day by day inside the chosen month (or date range)
+  const byDay = useMemo(() => {
+    if (!/^\d{4}-\d{2}$/.test(period) && !period.startsWith('r:')) return [];
+    const m: Record<string, { day: string; total: number; dup: number; gmv: number; orders: number; staff: Set<string> } & Record<string, any>> = {};
+    scoped.forEach(i => {
+      const d = reportDay(i);
+      if (!d) return;
+      const x = (m[d] ||= { day: d, total: 0, dup: 0, gmv: 0, orders: 0, staff: new Set() } as any);
+      if (isRed(i)) {
+        x.dup += 1;
+        return;
+      }
+      x.total += 1;
+      x[i.status] = (x[i.status] || 0) + 1;
+      x.gmv += num(i.gmv);
+      x.orders += num(i.orders);
+      if (i.staffName) x.staff.add(i.staffName);
+    });
+    return Object.values(m).sort((a, b) => b.day.localeCompare(a.day));
+  }, [scoped, period, dup]);
 
   const byMonth = useMemo(() => {
     const m: Record<string, { month: string; total: number; dup: number; gmv: number; orders: number } & Record<string, number>> = {};
@@ -698,6 +724,8 @@ export const BDKol: React.FC = () => {
               {m === today.slice(0, 7) ? T(' (tháng này)', '（本月）') : ''}
             </option>
           ))}
+          <option value={`d:${period.startsWith('d:') ? period.slice(2) : today}`}>{T('Chọn ngày…', '选择日期…')}</option>
+          <option value={period.startsWith('r:') ? period : `r:${today.slice(0, 8)}01_${today}`}>{T('Khoảng ngày…', '日期范围…')}</option>
           <option value="today">{T('Hôm nay', '今天')}</option>
           <option value="7d">{T('7 ngày qua', '近7天')}</option>
           <option value="all">{T('Tất cả thời gian', '全部时间')}</option>
@@ -707,6 +735,61 @@ export const BDKol: React.FC = () => {
             </option>
           )}
         </select>
+        {period.startsWith('d:') && (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                const d = new Date(`${period.slice(2)}T12:00:00`);
+                d.setDate(d.getDate() - 1);
+                setPeriod(`d:${ymd(d)}`);
+              }}
+              className="border border-slate-300 rounded-md px-2.5 py-2 text-sm bg-white hover:bg-slate-50"
+              title={T('Ngày trước', '前一天')}
+            >
+              ‹
+            </button>
+            <input
+              type="date"
+              value={period.slice(2)}
+              max={today}
+              onChange={e => e.target.value && setPeriod(`d:${e.target.value}`)}
+              className="border border-[#1d6ae5] rounded-md px-2 py-1.5 text-sm bg-white"
+            />
+            <button
+              type="button"
+              disabled={period.slice(2) >= today}
+              onClick={() => {
+                const d = new Date(`${period.slice(2)}T12:00:00`);
+                d.setDate(d.getDate() + 1);
+                setPeriod(`d:${ymd(d)}`);
+              }}
+              className="border border-slate-300 rounded-md px-2.5 py-2 text-sm bg-white hover:bg-slate-50 disabled:opacity-40"
+              title={T('Ngày sau', '后一天')}
+            >
+              ›
+            </button>
+          </div>
+        )}
+        {period.startsWith('r:') && (
+          <div className="flex items-center gap-1 text-sm">
+            <input
+              type="date"
+              value={period.slice(2).split('_')[0]}
+              max={today}
+              onChange={e => setPeriod(`r:${e.target.value}_${period.slice(2).split('_')[1] || ''}`)}
+              className="border border-[#1d6ae5] rounded-md px-2 py-1.5 bg-white"
+            />
+            <span className="text-slate-500">{T('đến', '至')}</span>
+            <input
+              type="date"
+              value={period.slice(2).split('_')[1] || ''}
+              max={today}
+              onChange={e => setPeriod(`r:${period.slice(2).split('_')[0]}_${e.target.value}`)}
+              className="border border-[#1d6ae5] rounded-md px-2 py-1.5 bg-white"
+            />
+          </div>
+        )}
         {admin && (
           <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className="border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
             <option value="all">{T('Tất cả nhân viên', '全部员工')}</option>
@@ -976,6 +1059,46 @@ export const BDKol: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Day by day */}
+          {byDay.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-lg p-6">
+              <h3 className="text-[15px] font-semibold text-slate-900 mb-1">{T('Theo ngày', '按日统计')}</h3>
+              <p className="text-xs text-slate-500 mb-3">{T('Bấm vào một ngày để xem chi tiết ngày đó.', '点击某一天查看当天明细。')}</p>
+              <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+                <table className="w-full text-sm tabular-nums">
+                  <thead className="sticky top-0 bg-white">
+                    <tr className="text-left text-[11px] text-slate-500 uppercase tracking-[0.06em] border-b border-slate-200">
+                      <th className="py-2 pr-2">{T('Ngày', '日期')}</th>
+                      <th className="py-2 px-2 text-right">{T('Tổng', '总数')}</th>
+                      {STATUSES.map(st => (
+                        <th key={st.key} className="py-2 px-2 text-right">{pick(lang, st.vi, st.zh)}</th>
+                      ))}
+                      <th className="py-2 px-2 text-right">{T('Trùng đỏ', '红色重复')}</th>
+                      <th className="py-2 px-2 text-right">{T('Doanh thu', '销售额')}</th>
+                      <th className="py-2 pl-2">{T('Nhân viên nhập', '录入员工')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {byDay.map(r => (
+                      <tr key={r.day} onClick={() => setPeriod(`d:${r.day}`)} className="border-b border-slate-100 last:border-0 cursor-pointer hover:bg-blue-50">
+                        <td className="py-2 pr-2 font-medium text-slate-900 whitespace-nowrap">
+                          {fmtDay(r.day)}/{r.day.slice(0, 4)}
+                        </td>
+                        <td className="py-2 px-2 text-right font-semibold">{r.total}</td>
+                        {STATUSES.map(st => (
+                          <td key={st.key} className="py-2 px-2 text-right text-slate-600">{r[st.key] || '·'}</td>
+                        ))}
+                        <td className="py-2 px-2 text-right text-rose-700">{r.dup || '·'}</td>
+                        <td className="py-2 px-2 text-right whitespace-nowrap">{r.gmv ? formatCurrency(r.gmv) : '·'}</td>
+                        <td className="py-2 pl-2 text-xs text-slate-500">{[...r.staff].join(', ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Month by month: each entry counts in the month of its report date */}
           <div className="bg-white border border-slate-200 rounded-lg p-6">
