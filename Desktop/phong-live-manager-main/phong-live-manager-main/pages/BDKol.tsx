@@ -13,6 +13,7 @@ import {
 import { CollabType, KolCollab, KolStatus, Personnel, Product, Store } from '../types';
 import { exportToExcel } from '../utils/excelUtils';
 import { KocImportDialog } from '../components/KocImportDialog';
+import { MultiSelectDropdown } from '../components/MultiSelectDropdown';
 import { formatCurrency, matchNames } from '../utils/formatUtils';
 import { Lang, pick, useLang } from '../utils/i18n';
 import { getCurrentUserName, isAdmin } from '../utils/permissionUtils';
@@ -452,14 +453,20 @@ export const BDKol: React.FC = () => {
     if (!reporter) return;
     setForm({ ...emptyForm(reporter), collabType: collabTab === 'live' ? 'live' : 'video' });
     setEditingId(null);
+    setPicked([]);
+    setOtherProduct('');
   };
 
+  // New entry: several products can be chosen; one row is saved per product.
+  const [picked, setPicked] = useState<string[]>([]);
+  const [otherProduct, setOtherProduct] = useState('');
+
   // Live duplicate check for the form: compare with entries made before this one.
-  const formDup = useMemo((): { level: DupLevel; other: KolCollab; reason?: string } | null => {
+  const checkDup = (productName: string): { level: DupLevel; other: KolCollab; reason?: string } | null => {
     if (!form) return null;
     const id = norm(form.creatorId);
     const st = form.storeId || '';
-    const pr = norm(form.productName);
+    const pr = norm(productName);
     if (!id) return null;
     const self = editingId ? allItems.find(x => x.id === editingId) : undefined;
     const earlier = allItems.filter(
@@ -473,7 +480,13 @@ export const BDKol: React.FC = () => {
     const sameProduct = pr ? others.find(x => norm(x.productName) === pr) : undefined;
     if (sameProduct) return { level: 'green', other: sameProduct, reason: 'product' };
     return null;
-  }, [form, allItems, editingId, dup]);
+  };
+  const formDup = useMemo(() => (form && (editingId || picked.length <= 1) ? checkDup(editingId ? form.productName : picked[0] || form.productName) : null), [form, allItems, editingId, dup, picked]);
+  // With several products: which of them are exact duplicates (red)
+  const pickedRed = useMemo(
+    () => (form && !editingId && picked.length > 1 ? picked.filter(p => checkDup(p)?.level === 'red') : []),
+    [form, allItems, editingId, dup, picked]
+  );
   const openEdit = (i: KolCollab) => {
     const { id, createdAt, updatedAt, ...rest } = i;
     setForm({ ...emptyForm(i.staffName), ...rest, reportDate: reportDay(i) });
@@ -492,7 +505,12 @@ export const BDKol: React.FC = () => {
         reportDate: form.reportDate || ymd(new Date()),
       };
       if (editingId) await updateKolCollab(editingId, data);
-      else await createKolCollab(data);
+      else {
+        const names = picked.length ? picked : [data.productName];
+        for (const name of names) await createKolCollab({ ...data, productName: name });
+      }
+      setPicked([]);
+      setOtherProduct('');
       setForm(null);
       await load();
     } catch (err: any) {
@@ -1462,15 +1480,71 @@ export const BDKol: React.FC = () => {
                   ))}
                 </select>
               </label>
-              <label className="block md:col-span-2">
-                <span className="text-xs text-slate-500">{T('Sản phẩm', '商品')}</span>
-                <input list="bd-products" value={form.productName} onChange={e => set({ productName: e.target.value })} className={inputCls} />
-                <datalist id="bd-products">
-                  {products.map(p => (
-                    <option key={p.id} value={p.name} />
-                  ))}
-                </datalist>
-              </label>
+              {editingId ? (
+                <label className="block md:col-span-2">
+                  <span className="text-xs text-slate-500">{T('Sản phẩm', '商品')}</span>
+                  <input list="bd-products" value={form.productName} onChange={e => set({ productName: e.target.value })} className={inputCls} />
+                  <datalist id="bd-products">
+                    {products.map(p => (
+                      <option key={p.id} value={p.name} />
+                    ))}
+                  </datalist>
+                </label>
+              ) : (
+                <div className="md:col-span-2">
+                  <span className="text-xs text-slate-500">
+                    {T('Sản phẩm (chọn được nhiều, mỗi sản phẩm lưu thành 1 dòng)', '商品（可多选，每个商品保存为一行）')}
+                  </span>
+                  <div className="mt-1 flex flex-wrap items-start gap-2">
+                    <MultiSelectDropdown
+                      label=""
+                      options={[...new Set([...products.filter(p => p.active !== false).map(p => p.name), ...picked])].map(n => ({ value: n, label: n }))}
+                      selected={picked}
+                      onChange={setPicked}
+                      emptyText={T('— Chọn sản phẩm —', '— 选择商品 —')}
+                      wide
+                    />
+                    <input
+                      value={otherProduct}
+                      onChange={e => setOtherProduct(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && otherProduct.trim()) {
+                          e.preventDefault();
+                          setPicked(x => [...new Set([...x, otherProduct.trim()])]);
+                          setOtherProduct('');
+                        }
+                      }}
+                      placeholder={T('Sản phẩm khác, gõ rồi Enter', '其他商品，输入后回车')}
+                      className="flex-1 min-w-[180px] border border-slate-300 rounded-md px-3 py-2 text-sm"
+                    />
+                  </div>
+                  {picked.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {picked.map(n => (
+                        <span
+                          key={n}
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs ${
+                            pickedRed.includes(n) ? 'bg-rose-100 text-rose-800' : 'bg-blue-50 text-[#1d6ae5]'
+                          }`}
+                        >
+                          {n}
+                          <button type="button" onClick={() => setPicked(x => x.filter(y => y !== n))} className="text-base leading-none opacity-70 hover:opacity-100">
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {pickedRed.length > 0 && (
+                    <p className="text-xs text-rose-700 mt-1">
+                      {T(
+                        `${pickedRed.length} sản phẩm tô đỏ đã có người nhập trước (cùng KOC + cửa hàng + sản phẩm): lưu vẫn được nhưng sẽ hiện đỏ, không tính.`,
+                        `${pickedRed.length} 个红色商品已有人先录入（达人+店铺+商品相同）：可保存但标红不计入。`
+                      )}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-slate-100 pt-4">
@@ -1579,7 +1653,11 @@ export const BDKol: React.FC = () => {
                 {T('Hủy', '取消')}
               </button>
               <button type="submit" disabled={saving} className="px-5 py-2 text-sm bg-[#1d6ae5] text-white rounded-md disabled:opacity-50">
-                {saving ? T('Đang lưu...', '保存中...') : T('Lưu', '保存')}
+                {saving
+                  ? T('Đang lưu...', '保存中...')
+                  : !editingId && picked.length > 1
+                    ? T(`Lưu ${picked.length} sản phẩm`, `保存 ${picked.length} 个商品`)
+                    : T('Lưu', '保存')}
               </button>
             </div>
           </form>
