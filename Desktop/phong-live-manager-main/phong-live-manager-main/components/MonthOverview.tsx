@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
-import { fetchAffiliateVideos, fetchProducts, fetchShopAccounts, fetchShopOrders, fetchShopSummary, fetchShopProducts, fetchShopUploads, fetchSkuMap, fetchWholesale, saveShopSummary } from '../services/dataService';
+import { fetchAdCosts, fetchAffiliateVideos, fetchProducts, fetchShopAccounts, fetchShopOrders, fetchShopSummary, fetchShopProducts, fetchShopUploads, fetchSkuMap, fetchWholesale, saveShopSummary } from '../services/dataService';
 import { attributeKoc } from '../utils/kocAttribution';
 import { KolCollab, LiveReport, Personnel, Product, VideoMetric, WholesaleOrder } from '../types';
 import { computeDuplicates, reportDay } from '../pages/BDKol';
@@ -73,6 +73,11 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
     );
   }, [showCompany]);
   const [busy, setBusy] = useState('');
+  const [adCosts, setAdCosts] = useState<Record<string, any>>({});
+  useEffect(() => {
+    if (!showCompany) return;
+    fetchAdCosts(month).then(d => setAdCosts(d || {})).catch(() => setAdCosts({}));
+  }, [showCompany, month]);
   useEffect(() => {
     if (showCompany) fetchShopUploads().then(setUploads).catch(() => setUploads([]));
   }, [showCompany]);
@@ -288,6 +293,21 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
         ? filePrev.gross + restPrev.src.live + restPrev.src.aff + restPrev.src.video
         : 0
       : prev.src.live + prev.src.aff + prev.src.video);
+  // Ad cost from the TikTok Ads files (Chi phí quảng cáo page): the daily overview covers every campaign; else the campaign files.
+  const ad = Object.entries(adCosts)
+    .filter(([sid]) => storeOk(sid))
+    .reduce(
+      (s, [, a]: [string, any]) => {
+        const days = Object.values(a?.days || {}) as any[];
+        const camps = Object.values(a?.camps || {}) as any[];
+        const dc = days.reduce((x, d) => x + num(d.c), 0);
+        return {
+          cost: s.cost + (dc > 0 ? dc : camps.reduce((x, c) => x + num(c.c), 0)),
+          gross: s.gross + (dc > 0 ? days.reduce((x, d) => x + num(d.g), 0) : camps.reduce((x, c) => x + num(c.g), 0)),
+        };
+      },
+      { cost: 0, gross: 0 }
+    );
   const sources = (
     mode === 'file'
       ? [
@@ -446,6 +466,19 @@ export const MonthOverview: React.FC<Props> = ({ month, reports, kols, videos, p
           )}
           {busy && <span className="ml-2 text-[#1d6ae5]">{busy}</span>}
         </p>
+        {ad.cost > 0 && (
+          <a href="#/chi-phi-quang-cao" className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-1 rounded-lg border border-rose-200 bg-rose-50/60 px-4 py-3 text-sm hover:bg-rose-50">
+            <span className="text-slate-600">{T('Chi phí quảng cáo', '广告费')}</span>
+            <span className="text-lg font-semibold tabular-nums text-rose-700">{sm(ad.cost)} ₫</span>
+            <span className="text-slate-600">
+              {T('Chiếm', '占销售额')} <b className="tabular-nums">{total > 0 ? ((ad.cost / total) * 100).toFixed(1) : '–'}%</b> {T('doanh thu', '')}
+            </span>
+            <span className="text-slate-600">
+              {T('GMV từ QC', '广告GMV')} <b className="tabular-nums">{sm(ad.gross)} ₫</b> · ROI <b className="tabular-nums">{(ad.gross / ad.cost).toFixed(2)}</b>
+            </span>
+            <span className="ml-auto text-[#1d6ae5]">{T('Xem chi tiết →', '查看详情 →')}</span>
+          </a>
+        )}
       </div>
 
       {/* ===== 2. Share chart ===== */}

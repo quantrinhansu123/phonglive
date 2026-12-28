@@ -762,6 +762,25 @@ export const saveShopSummary = async (month: string, storeId: string, summary: u
   });
 };
 
+/* ---------------- Chi phí quảng cáo (ad_costs/{month}/{storeId}) ----------------
+ * days/{YYYY-MM-DD} = {c: cost VND, g: GMV from ads VND, o: orders}  (Campaign overview file, whole shop)
+ * camps/{campaignId} = {n, t: 'live'|'product', c, g, o, v: views, k: target handle/shop, f, to}  (campaign files)
+ * Re-uploading the same file overwrites the same days / campaigns, so nothing is counted twice.
+ */
+export const fetchAdCosts = async (month: string): Promise<Record<string, any>> => getJson(`ad_costs/${month}`);
+export const saveAdCosts = async (month: string, storeId: string, patch: Record<string, unknown>) => {
+  const res = await fetch(`${FIREBASE_URL}/ad_costs/${month}/${storeId}.json`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('Không lưu được chi phí quảng cáo');
+};
+
+export const deleteAdCosts = async (month: string, storeId: string) => {
+  await fetch(`${FIREBASE_URL}/ad_costs/${month}/${storeId}.json`, { method: 'DELETE' });
+};
+
 export const logShopUpload = async (entry: Record<string, unknown>) => {
   await fetch(`${FIREBASE_URL}/shop_uploads.json`, {
     method: 'POST',

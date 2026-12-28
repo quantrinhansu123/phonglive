@@ -925,7 +925,7 @@ export const MonthlySummary: React.FC = () => {
                 <tbody>
                   {monthUploads.map(u => (
                     <tr key={u.id} className="border-b border-slate-100 last:border-0">
-                      <td className="py-1.5 px-2">{u.kind === 'orders' ? T('Đơn hàng', '订单') : T('Video affiliate', '达人视频')}</td>
+                      <td className="py-1.5 px-2">{u.kind === 'orders' ? T('Đơn hàng', '订单') : u.kind === 'ads' ? T('Chi phí quảng cáo', '广告费') : T('Video affiliate', '达人视频')}</td>
                       <td className="py-1.5 px-2">{storeName(u.storeId)}</td>
                       <td className="py-1.5 px-2">
                         {fmtDay(u.from)}–{fmtDay(u.to)}
