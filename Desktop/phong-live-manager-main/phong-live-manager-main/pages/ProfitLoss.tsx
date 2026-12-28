@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { saveFixedCosts, saveSettlement, saveSkuMap } from '../services/dataService';
+import { saveFixedCosts, saveSettlement, saveSkuMap, saveSkuPack } from '../services/dataService';
 import { exportToExcel } from '../utils/excelUtils';
 import { formatCurrency } from '../utils/formatUtils';
 import { pick, useLang } from '../utils/i18n';
@@ -41,6 +41,7 @@ export const ProfitLoss: React.FC = () => {
     products,
     skuMap,
     setSkuMap,
+    setSkuPack,
     skuTitles,
     settlements,
     setSettlements,
@@ -110,6 +111,10 @@ export const ProfitLoss: React.FC = () => {
     });
   };
 
+  const savePack = async (sku: string, n: number) => {
+    setSkuPack(m => ({ ...m, [sku]: n }));
+    await saveSkuPack({ [sku]: n }).catch(() => alert(T('Không lưu được', '保存失败')));
+  };
   const mapSku = async (sku: string, productId: string) => {
     setSkuMap(m => ({ ...m, [sku]: productId }));
     await saveSkuMap({ [sku]: productId || null }).catch(() => alert(T('Không lưu được', '保存失败')));
@@ -233,13 +238,22 @@ export const ProfitLoss: React.FC = () => {
                     `平台（扣除取消/退款）${sm(pl.revenue - pl.wsRevenue)} ₫${pl.wsRevenue ? ` · 批发（不含税）${sm(pl.wsRevenue)} ₫` : ''}`
                   )}
                 />
-                <Line label={T('Giá vốn hàng bán', '销售成本')} value={pl.cogs} minus sub={T('Số lượng bán × giá vốn trong danh mục sản phẩm', '销量 × 商品目录成本价')} />
+                <Line
+                  label={T('Giá vốn hàng bán', '销售成本')}
+                  value={pl.cogs}
+                  minus
+                  sub={T('Theo từng đơn: số lượng bán mỗi SKU × số sản phẩm trong SKU × giá vốn. Bấm để kiểm tra từng SKU', '按订单：各SKU销量 × 每SKU件数 × 成本价。点击核对')}
+                  onClick={() => setShowSku(v => !v)}
+                />
                 {pl.cogsEst > 0 && (
                   <Line
-                    label={T('Giá vốn ước tính (SKU chưa ghép)', '估算成本（未匹配SKU）')}
+                    label={T('Giá vốn ước tính', '估算成本')}
                     value={pl.cogsEst}
                     minus
-                    sub={T(`${pl.unmapped.length} mã SKU chưa ghép sản phẩm, tạm tính theo tỷ lệ giá vốn ${(pl.ratio * 100).toFixed(1)}%`, `${pl.unmapped.length} 个SKU未匹配商品，按成本率 ${(pl.ratio * 100).toFixed(1)}% 估算`)}
+                    sub={T(
+                      `Tạm tính ${(pl.ratio * 100).toFixed(1)}% doanh thu cho ${pl.unmapped.length} SKU chưa có giá vốn${pl.staffNoItems ? ` và ${pl.staffNoItems} phiên live chưa nhập sản phẩm` : ''}`,
+                      `按销售额 ${(pl.ratio * 100).toFixed(1)}% 估算：${pl.unmapped.length} 个无成本SKU${pl.staffNoItems ? `、${pl.staffNoItems} 场未录商品的直播` : ''}`
+                    )}
                     onClick={() => setShowSku(v => !v)}
                   />
                 )}
@@ -292,10 +306,10 @@ export const ProfitLoss: React.FC = () => {
                 <Line label={T('Chi phí cố định', '固定费用') + prorate} value={pl.fixedCost} minus sub={T(`Cả tháng ${sm(pl.fixedMonth)} ₫`, `全月 ${sm(pl.fixedMonth)} ₫`)} />
                 <Line label={pl.profit < 0 ? T('Lỗ', '亏损') : T('Lãi', '利润')} value={pl.profit} strong />
               </div>
-              {(pl.noQty > 0 || pl.staffNoItems > 0) && (
+              {pl.noQty > 0 && (
                 <div className="mt-3 text-xs text-[#b7791f] space-y-1">
                   {pl.noQty > 0 && <p>{T(`${sm(pl.noQty)} ₫ doanh thu chưa có số lượng theo SKU (đang tính lại), giá vốn phần này chưa có.`, `${sm(pl.noQty)} ₫ 销售额尚无SKU销量（正在重算），该部分成本暂缺。`)}</p>}
-                  {pl.staffNoItems > 0 && <p>{T(`${pl.staffNoItems} phiên live (cửa hàng chưa có file đơn hàng) chưa nhập sản phẩm nên thiếu giá vốn.`, `${pl.staffNoItems} 场直播（无订单文件的店铺）未录入商品，成本缺失。`)}</p>}
+
                 </div>
               )}
             </div>
@@ -455,43 +469,78 @@ export const ProfitLoss: React.FC = () => {
             )}
           </div>
 
-          {/* Unmapped SKUs */}
-          {showSku && pl.unmapped.length > 0 && (
+          {/* Cost of goods by SKU */}
+          {showSku && (
             <div className={Card}>
-              <h2 className="font-semibold text-slate-900">{T('Ghép mã SKU với sản phẩm để lấy giá vốn', '将SKU匹配商品以获取成本')}</h2>
-              <p className="text-sm text-slate-500 mb-3">{T('Chọn sản phẩm trong danh mục cho từng mã. Lưu ngay, dùng chung với trang Đối soát KOC.', '为每个SKU选择目录商品，即时保存，与达人对账共用。')}</p>
+              <h2 className="font-semibold text-slate-900">{T('Kiểm tra giá vốn theo SKU (từ file đơn hàng)', '按SKU核对成本（订单文件）')}</h2>
+              <p className="text-sm text-slate-500 mb-3">
+                {T(
+                  'Một SKU trên sàn có thể là combo nhiều sản phẩm (VD 12kg – 2 bình). Ô "SP/SKU" là số sản phẩm trong danh mục có trong 1 SKU: app lấy theo tên SKU nếu có số lượng, không có thì để 1; ô viền cam là chưa xác nhận. Cột % giá vốn chữ đỏ (dưới 15% hoặc trên 90%) là SKU cần kiểm tra lại sản phẩm, số SP/SKU hoặc giá vốn. Sửa ô nào là lưu luôn.',
+                  '平台一个SKU可能是多件组合（如 12kg – 2 瓶）。“件/SKU”为每个SKU包含的目录商品件数：系统按名称中的数量取值，否则为 1；橙框为未确认。成本率红字（低于15%或高于90%）需核对商品、件数或成本。修改即保存。'
+                )}
+              </p>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="text-left text-slate-500 border-b">
-                      <th className="py-2 px-2">SKU</th>
-                      <th className="py-2 px-2">{T('Tên trên sàn', '平台商品名')}</th>
+                      <th className="py-2 px-2">{T('SKU trên sàn', '平台SKU')}</th>
+                      <th className="py-2 px-2">{T('Sản phẩm (giá vốn 1 SP)', '商品（单件成本）')}</th>
+                      <th className="py-2 px-2 text-right">{T('SP/SKU', '件/SKU')}</th>
                       <th className="py-2 px-2 text-right">{T('SL bán', '销量')}</th>
+                      <th className="py-2 px-2 text-right">{T('Giá bán TB/SKU', '均价/SKU')}</th>
+                      <th className="py-2 px-2 text-right">{T('Giá vốn/SKU', '成本/SKU')}</th>
                       <th className="py-2 px-2 text-right">{T('Doanh thu', '销售额')}</th>
-                      <th className="py-2 px-2">{T('Sản phẩm (giá vốn)', '商品（成本）')}</th>
+                      <th className="py-2 px-2 text-right">{T('Giá vốn', '成本')}</th>
+                      <th className="py-2 px-2 text-right">{T('% giá vốn', '成本率')}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {pl.unmapped.slice(0, 60).map(u => (
-                      <tr key={u.sku} className="border-b border-slate-100">
-                        <td className="py-1.5 px-2 font-mono text-xs">{u.sku || '—'}</td>
-                        <td className="py-1.5 px-2 max-w-[340px] truncate" title={skuTitles[u.sku]}>
-                          {skuTitles[u.sku] || '–'}
-                        </td>
-                        <td className="py-1.5 px-2 text-right tabular-nums">{u.q.toLocaleString('vi-VN')}</td>
-                        <td className="py-1.5 px-2 text-right tabular-nums">{formatCurrency(u.a)}</td>
-                        <td className="py-1.5 px-2">
-                          <select value={skuMap[u.sku] || ''} onChange={e => mapSku(u.sku, e.target.value)} disabled={!u.sku} className="border border-slate-300 rounded-md px-2 py-1 bg-white max-w-[260px]">
-                            <option value="">—</option>
-                            {products.map(p => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} ({formatCurrency(num(p.costPrice))})
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                      </tr>
-                    ))}
+                    {pl.skuRows.slice(0, 120).map(u => {
+                      const unit = u.pack * u.cost;
+                      const avg = u.q ? u.a / u.q : 0;
+                      const pctv = u.a > 0 && unit > 0 ? ((u.q * unit) / u.a) * 100 : 0;
+                      const odd = unit > 0 && (pctv < 15 || pctv > 90);
+                      return (
+                        <tr key={u.sku} className="border-b border-slate-100 align-top">
+                          <td className="py-1.5 px-2 max-w-[300px]">
+                            <p className="truncate text-slate-800" title={u.title}>
+                              {u.title || '–'}
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-400">{u.sku || '—'}</p>
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <select value={u.pid} onChange={e => mapSku(u.sku, e.target.value)} disabled={!u.sku} className={`border rounded-md px-2 py-1 bg-white max-w-[240px] ${u.pid ? 'border-slate-300' : 'border-amber-400'}`}>
+                              <option value="">{T('— chọn sản phẩm —', '— 选择商品 —')}</option>
+                              {products.map(p => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} ({formatCurrency(num(p.costPrice))})
+                                </option>
+                              ))}
+                            </select>
+                            {u.pid && !u.cost && <p className="text-[11px] text-rose-600 mt-0.5">{T('Sản phẩm chưa có giá vốn', '商品未填成本')}</p>}
+                          </td>
+                          <td className="py-1.5 px-2 text-right">
+                            <input
+                              key={`${u.sku}-${u.pack}`}
+                              defaultValue={u.pack}
+                              inputMode="numeric"
+                              onBlur={e => {
+                                const n = Math.max(1, Number(e.target.value.replace(/\D/g, '')) || 1);
+                                if (n !== u.pack || u.how !== 'saved') savePack(u.sku, n);
+                              }}
+                              className={`w-14 border rounded-md px-2 py-1 text-right tabular-nums ${u.how === 'saved' ? 'border-slate-300' : 'border-amber-400 text-amber-700'}`}
+                              title={u.how === 'title' ? T('Đoán theo tên SKU', '按名称推测') : u.how === 'default' ? T('Mặc định 1', '默认 1') : ''}
+                            />
+                          </td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{u.q.toLocaleString('vi-VN')}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatCurrency(Math.round(avg))}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{unit ? formatCurrency(unit) : '–'}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatCurrency(u.a)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{unit ? formatCurrency(u.q * unit) : <span className="text-slate-400">{T('ước tính', '估算')}</span>}</td>
+                          <td className={`py-1.5 px-2 text-right tabular-nums ${odd ? 'text-rose-600 font-medium' : ''}`}>{unit ? `${pctv.toFixed(0)}%` : '–'}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

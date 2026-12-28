@@ -898,6 +898,12 @@ export const deleteWholesaleFiles = async (ids: string[]) => {
 };
 
 /* Ghép mã SKU của cửa hàng (file đơn hàng) với Danh mục sản phẩm: sku_map/{sku} = productId */
+/** Units of the catalog product in one SKU (combo / set), sku_pack/{sku} = n */
+export const fetchSkuPack = (): Promise<Record<string, number>> => getJson('sku_pack').then(d => d || {});
+export const saveSkuPack = async (patch: Record<string, number | null>) => {
+  const res = await fetch(`${FIREBASE_URL}/sku_pack.json`, { method: 'PATCH', body: JSON.stringify(patch), headers: { 'Content-Type': 'application/json' } });
+  if (!res.ok) throw new Error('Không lưu được');
+};
 export const fetchSkuMap = (): Promise<Record<string, string>> => getJson('sku_map').then(d => d || {});
 export const saveSkuMap = async (patch: Record<string, string | null>) => {
   const res = await fetch(`${FIREBASE_URL}/sku_map.json`, {

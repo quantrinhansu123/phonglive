@@ -9,6 +9,7 @@ import {
   fetchProducts,
   fetchShopProducts,
   fetchSkuMap,
+  fetchSkuPack,
   fetchStores,
   fetchWholesale,
 } from '../services/dataService';
@@ -16,6 +17,7 @@ import { KolCollab, LiveReport, Personnel, Product, Store, WholesaleOrder } from
 import { affRecords, useMonthStoreData } from './monthData';
 import { computeDuplicates, reportDay } from '../pages/BDKol';
 import { Settlement, settlementTotals } from './settlement';
+import { guessPack } from './skuPack';
 
 /*
  * Lãi lỗ tháng (toàn công ty), dùng chung cho trang Lãi lỗ và Dashboard:
@@ -42,6 +44,7 @@ export const useProfitLoss = (month: string, enabled = true) => {
   const [stores, setStores] = useState<Store[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [skuMap, setSkuMap] = useState<Record<string, string>>({});
+  const [skuPack, setSkuPack] = useState<Record<string, number>>({});
   const [skuTitles, setSkuTitles] = useState<Record<string, string>>({});
   const [ads, setAds] = useState<Record<string, any>>({});
   const [reports, setReports] = useState<LiveReport[]>([]);
@@ -67,7 +70,9 @@ export const useProfitLoss = (month: string, enabled = true) => {
       fetchWholesale().catch(() => []),
       fetchKolCollabs().catch(() => []),
       fetchPersonnel().catch(() => []),
-    ]).then(([st, p, m, t, r, w, k, ps]) => {
+      fetchSkuPack().catch(() => ({})),
+    ]).then(([st, p, m, t, r, w, k, ps, pk]) => {
+      setSkuPack((pk as any) || {});
       setStores(st.filter(s => s.id !== 'all'));
       setProducts(p);
       setSkuMap(m || {});
@@ -117,11 +122,9 @@ export const useProfitLoss = (month: string, enabled = true) => {
     const rows: Record<string, { id: string; name: string; revenue: number; cogs: number; cogsEst: number; ads: number; com: number; fee: number; ship: number; adj: number; settled: boolean; source: 'file' | 'staff' }> = {};
     const row = (id: string, source: 'file' | 'staff') => (rows[id] ||= { id, name: storeName(id), revenue: 0, cogs: 0, cogsEst: 0, ads: 0, com: 0, fee: 0, ship: 0, adj: 0, settled: false, source });
 
-    // 1. Stores with an order file: net revenue, cost of goods from SKU quantities
-    const unmapped: Record<string, { sku: string; q: number; a: number; stores: Set<string> }> = {};
-    let mappedRevenue = 0;
-    let mappedCost = 0;
-    let unmappedRevenue = 0;
+    // 1. Stores with an order file: net revenue; cost of goods = quantity of each SKU × units per SKU × catalog cost
+    type SkuRow = { sku: string; title: string; pid: string; name: string; cost: number; pack: number; how: 'saved' | 'title' | 'default'; q: number; a: number; stores: Set<string> };
+    const skus: Record<string, SkuRow> = {};
     let noQty = 0;
     fileStores.forEach(id => {
       const s = summaries[id];
@@ -132,34 +135,59 @@ export const useProfitLoss = (month: string, enabled = true) => {
         return;
       }
       s.sq.forEach(([sku, q, a]) => {
-        const pid = skuMap[sku];
-        const c = pid ? costOf(pid) : 0;
-        if (pid && c > 0) {
-          r.cogs += q * c;
-          mappedRevenue += a;
-          mappedCost += q * c;
-        } else if (q > 0) {
-          const u = (unmapped[sku] ||= { sku, q: 0, a: 0, stores: new Set() });
-          u.q += q;
-          u.a += a;
-          u.stores.add(id);
-          unmappedRevenue += a;
-        }
+        if (!q && !a) return;
+        const x = (skus[sku] ||= { sku, title: skuTitles[sku] || '', pid: skuMap[sku] || '', name: '', cost: 0, pack: 1, how: 'default', q: 0, a: 0, stores: new Set() });
+        x.q += q;
+        x.a += a;
+        x.stores.add(id);
       });
     });
-    // Revenue of SKUs without a cost price: same cost ratio as the SKUs that have one (shown separately as an estimate)
+    const perStoreSku: Record<string, Record<string, { q: number; a: number }>> = {};
+    fileStores.forEach(id => (summaries[id].sq || []).forEach(([sku, q, a]) => ((perStoreSku[id] ||= {})[sku] = { q, a })));
+    let mappedRevenue = 0;
+    let mappedCost = 0;
+    let unmappedRevenue = 0;
+    Object.values(skus).forEach(x => {
+      const p = products.find(pp => pp.id === x.pid);
+      x.name = p?.name || '';
+      x.cost = num(p?.costPrice);
+      if (skuPack[x.sku]) {
+        x.pack = num(skuPack[x.sku]);
+        x.how = 'saved';
+      } else {
+        const g = guessPack(x.title);
+        x.pack = g.pack;
+        x.how = g.how;
+      }
+      const unit = x.pack * x.cost;
+      if (unit > 0) {
+        mappedRevenue += x.a;
+        mappedCost += x.q * unit;
+        Object.entries(perStoreSku).forEach(([id, m]) => m[x.sku] && (rows[id].cogs += m[x.sku].q * unit));
+      } else unmappedRevenue += x.a;
+    });
+    // SKUs without a product or cost price: same cost ratio as the SKUs that have one (shown separately as an estimate)
     const ratio = mappedRevenue > 0 ? mappedCost / mappedRevenue : 0;
-    Object.values(unmapped).forEach(u => u.stores.forEach(id => (rows[id].cogsEst += (u.a / u.stores.size) * ratio)));
+    Object.values(skus).forEach(x => {
+      if (x.pack * x.cost > 0) return;
+      Object.entries(perStoreSku).forEach(([id, m]) => m[x.sku] && (rows[id].cogsEst += m[x.sku].a * ratio));
+    });
+    const unmapped = Object.values(skus).filter(x => !(x.pack * x.cost > 0));
 
-    // 2. Stores without an order file: live reports of the month
+    // 2. Stores without an order file: live reports of the month (sessions without products entered: same cost ratio, as an estimate)
     const monthReports = reports.filter(r => (r.date || '').slice(0, 7) === month);
+    let staffNoItems = 0;
     monthReports.forEach(r => {
       if (!r.channelId || fileStores.includes(r.channelId)) return;
       const x = row(r.channelId, 'staff');
       x.revenue += num(r.gmv);
-      x.cogs += (r.items || []).reduce((s, it) => s + num(it.quantity) * num(it.unitCost), 0);
+      const items = r.items || [];
+      if (items.length) x.cogs += items.reduce((s, it) => s + num(it.quantity) * num(it.unitCost), 0);
+      else if (num(r.gmv) > 0) {
+        staffNoItems += 1;
+        x.cogsEst += num(r.gmv) * ratio;
+      }
     });
-    const staffNoItems = monthReports.filter(r => r.channelId && !fileStores.includes(r.channelId) && num(r.gmv) > 0 && !(r.items || []).length).length;
 
     // 3. Ads: TikTok Ads files; stores without one use what staff entered in the live reports
     Object.entries(ads).forEach(([id, a]: [string, any]) => {
@@ -231,7 +259,8 @@ export const useProfitLoss = (month: string, enabled = true) => {
       elapsed,
       daysInMonth,
       list: list.sort((a, b) => b.revenue - a.revenue),
-      unmapped: Object.values(unmapped).sort((a, b) => b.a - a.a),
+      unmapped: unmapped.sort((a, b) => b.a - a.a),
+      skuRows: Object.values(skus).sort((a, b) => b.a - a.a),
       unmappedRevenue,
       noQty,
       staffNoItems,
@@ -260,7 +289,7 @@ export const useProfitLoss = (month: string, enabled = true) => {
       profit,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [summaries, affiliate, ads, reports, wholesale, kols, personnel, fixed, feePct, skuMap, products, stores, month, settlements]);
+  }, [summaries, affiliate, ads, reports, wholesale, kols, personnel, fixed, feePct, skuMap, skuPack, skuTitles, products, stores, month, settlements]);
 
   return {
     pl,
@@ -270,6 +299,8 @@ export const useProfitLoss = (month: string, enabled = true) => {
     products,
     skuMap,
     setSkuMap,
+    skuPack,
+    setSkuPack,
     skuTitles,
     settlements,
     setSettlements,
