@@ -18,6 +18,7 @@ import { BDKol } from './pages/BDKol';
 import { Wholesale } from './pages/Wholesale';
 import { KocRevenue } from './pages/KocRevenue';
 import { AdCosts } from './pages/AdCosts';
+import { ProfitLoss } from './pages/ProfitLoss';
 import { MonthlySummary } from './pages/MonthlySummary';
 import { AutoTranslate } from './components/AutoTranslate';
 
@@ -99,6 +100,7 @@ const App: React.FC = () => {
           <Route path="/bao-cao-si" element={<Wholesale />} />
           <Route path="/doi-soat-koc" element={<KocRevenue />} />
           <Route path="/chi-phi-quang-cao" element={<AdCosts />} />
+          <Route path="/lai-lo" element={<ProfitLoss />} />
           <Route path="/tong-ket-thang" element={<MonthlySummary />} />
           <Route path="/salary-report" element={<SalaryReport />} />
         </Route>

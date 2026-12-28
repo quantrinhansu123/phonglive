@@ -16,6 +16,7 @@ export const MENU_ITEMS: { id: string; label: string; path: string; adminOnly?: 
   { id: ReportType.CPQC, label: 'CPQC (成本管理)', path: '/cpqc' },
   { id: 'products', label: 'Sản phẩm & Giá vốn (商品与成本)', path: '/products' },
   { id: 'bd_kol', label: 'Team BD – KOL/KOC (BD达人合作)', path: '/bd-kol' },
+  { id: 'profit_loss', label: 'Lãi lỗ (损益)', path: '/lai-lo', adminOnly: true },
   { id: 'ad_costs', label: 'Chi phí quảng cáo (广告费)', path: '/chi-phi-quang-cao' },
   { id: 'koc_revenue', label: 'Đối soát doanh thu KOC (达人销售额对账)', path: '/doi-soat-koc' },
   { id: 'wholesale', label: 'Báo cáo sỉ (批发报告)', path: '/bao-cao-si' },

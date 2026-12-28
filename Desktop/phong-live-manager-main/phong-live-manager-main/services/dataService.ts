@@ -781,6 +781,30 @@ export const deleteAdCosts = async (month: string, storeId: string) => {
   await fetch(`${FIREBASE_URL}/ad_costs/${month}/${storeId}.json`, { method: 'DELETE' });
 };
 
+/* ---------------- Chi phí cố định hàng tháng (fixed_costs/{month}) ----------------
+ * items/{id} = {name, amount}, feePct = phí sàn (% doanh thu thực từ file đơn hàng) */
+export const fetchFixedCosts = async (month: string): Promise<{ items?: Record<string, { name: string; amount: number }>; feePct?: number }> =>
+  getJson(`fixed_costs/${month}`);
+export const saveFixedCosts = async (month: string, data: { items: Record<string, { name: string; amount: number }>; feePct: number }) => {
+  const res = await fetch(`${FIREBASE_URL}/fixed_costs/${month}.json`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('Không lưu được chi phí cố định');
+};
+
+/* ---------------- Quyết toán sàn (settlements/{month}/{storeId}), see utils/settlement ---------------- */
+export const fetchSettlements = async (month: string): Promise<Record<string, any>> => getJson(`settlements/${month}`);
+export const saveSettlement = async (month: string, storeId: string, data: Record<string, unknown> | null) => {
+  const res = await fetch(`${FIREBASE_URL}/settlements/${month}/${storeId}.json`, {
+    method: data ? 'PUT' : 'DELETE',
+    body: data ? JSON.stringify(data) : undefined,
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('Không lưu được quyết toán');
+};
+
 export const logShopUpload = async (entry: Record<string, unknown>) => {
   await fetch(`${FIREBASE_URL}/shop_uploads.json`, {
     method: 'POST',

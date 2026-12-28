@@ -952,6 +952,9 @@ export const Dashboard: React.FC = () => {
                 `${pnl.monthKey.slice(0, 4)}年${Number(pnl.monthKey.slice(5))}月 损益`
               )}
             </h3>
+            <a href="#/lai-lo" className="text-xs text-[#1d6ae5] hover:underline">
+              {T('Xem lãi lỗ đầy đủ (giá vốn, quảng cáo, nhân công, chi phí cố định) →', '查看完整损益 →')}
+            </a>
             <span className="text-xs text-slate-500">
               {pnl.isFullMonth
                 ? T('Cả tháng · toàn công ty', '全月 · 全公司')

@@ -15,10 +15,13 @@ export interface ChannelTotals {
 }
 
 /** Version of the stored totals; older ones are rebuilt from the order lines. */
-export const SUMMARY_VERSION = 2;
+export const SUMMARY_VERSION = 3;
 
 /** Revenue of one creator account for one SKU: [creator, sku, gross, net, orders, channel] */
 export type CreatorSku = [string, string, number, number, number, string];
+
+/** Per SKU: [sku, quantity sold (not cancelled, minus returned), revenue of those lines] */
+export type SkuQty = [string, number, number];
 
 export interface StoreMonthSummary {
   v?: number;
@@ -34,6 +37,7 @@ export interface StoreMonthSummary {
   to: string;
   ch: Record<'live' | 'video' | 'card' | 'other', ChannelTotals>;
   cs?: CreatorSku[]; // per creator account (达人) and SKU: who sold what
+  sq?: SkuQty[]; // per SKU: quantity kept by buyers and its revenue (for cost of goods)
   at: string;
 }
 
@@ -51,6 +55,7 @@ export const summarizeLines = (lines: ShopOrderLine[]): StoreMonthSummary => {
     other: { orders: 0, gross: 0, cancel: 0, refund: 0, net: 0 },
   };
   const cs = new Map<string, { cr: string; sku: string; g: number; n: number; o: Set<string>; ch: string }>();
+  const sq = new Map<string, { q: number; a: number }>();
   let gross = 0;
   let cancel = 0;
   let refund = 0;
@@ -73,6 +78,13 @@ export const summarizeLines = (lines: ShopOrderLine[]): StoreMonthSummary => {
       c.o.add(l.o);
       cs.set(k, c);
     }
+    if (l.x !== 'cancel') {
+      const k = l.sku || '';
+      const v = sq.get(k) || { q: 0, a: 0 };
+      v.q += Math.max(0, (Number(l.q) || 0) - (Number(l.rq) || 0));
+      v.a += l.a;
+      sq.set(k, v);
+    }
     if (l.x === 'cancel') {
       cancelOrders.add(l.o);
       cancel += l.a;
@@ -90,6 +102,7 @@ export const summarizeLines = (lines: ShopOrderLine[]): StoreMonthSummary => {
   return {
     v: SUMMARY_VERSION,
     cs: [...cs.values()].map(c => [c.cr, c.sku, Math.round(c.g), Math.round(c.n), c.o.size, c.ch] as CreatorSku),
+    sq: [...sq.entries()].map(([k, v]) => [k, v.q, Math.round(v.a)] as SkuQty),
     lines: lines.length,
     orders: all.size,
     gross,
