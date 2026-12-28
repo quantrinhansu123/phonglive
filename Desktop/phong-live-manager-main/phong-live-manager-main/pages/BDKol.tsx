@@ -113,7 +113,7 @@ export const computeDuplicates = (all: KolCollab[]): Map<string, DupInfo> => {
     const id = norm(r.creatorId);
     const st = r.storeId || '';
     const pr = norm(r.productName);
-    if (!id || !st || !pr || !r.id) return;
+    if (!id || !st || !pr || !r.id || r.revenueOnly) return;
     const k = `${id}|${st}|${pr}`;
     const first = firstOf3.get(k);
     if (first) info.set(r.id, { level: 'red', first });
@@ -122,7 +122,7 @@ export const computeDuplicates = (all: KolCollab[]): Map<string, DupInfo> => {
   // Green among the entries that are counted
   const productsByIdStore = new Map<string, Set<string>>();
   const storesByIdProduct = new Map<string, Set<string>>();
-  const counted = sorted.filter(r => r.id && info.get(r.id)?.level !== 'red');
+  const counted = sorted.filter(r => r.id && !r.revenueOnly && info.get(r.id)?.level !== 'red');
   counted.forEach(r => {
     const id = norm(r.creatorId);
     if (!id) return;
@@ -335,8 +335,10 @@ export const BDKol: React.FC = () => {
         x.dup += 1;
         return;
       }
-      x.total += 1;
-      x[i.status] = (x[i.status] || 0) + 1;
+      if (!i.revenueOnly) {
+        x.total += 1;
+        x[i.status] = (x[i.status] || 0) + 1;
+      }
       x.gmv += num(i.gmv);
       x.orders += num(i.orders);
       if (i.staffName) x.staff.add(i.staffName);
@@ -356,8 +358,10 @@ export const BDKol: React.FC = () => {
         m[k].dup += 1;
         return;
       }
-      m[k].total += 1;
-      m[k][i.status] = (m[k][i.status] || 0) + 1;
+      if (!i.revenueOnly) {
+        m[k].total += 1;
+        m[k][i.status] = (m[k][i.status] || 0) + 1;
+      }
       m[k].gmv += num(i.gmv);
       m[k].orders += num(i.orders);
     });
@@ -389,9 +393,10 @@ export const BDKol: React.FC = () => {
   const counted = useMemo(() => scoped.filter(i => !isRed(i)), [scoped, dup]);
 
   const counts = useMemo(() => {
-    const c: Record<string, number> = { total: counted.length, negotiate: 0, dup: scoped.length - counted.length };
+    const collabs = counted.filter(i => !i.revenueOnly);
+    const c: Record<string, number> = { total: collabs.length, negotiate: 0, dup: scoped.length - counted.length };
     STATUSES.forEach(s => (c[s.key] = 0));
-    counted.forEach(i => {
+    collabs.forEach(i => {
       c[i.status] = (c[i.status] || 0) + 1;
       if (i.needsNegotiation) c.negotiate += 1;
     });
@@ -405,9 +410,9 @@ export const BDKol: React.FC = () => {
       cost: counted.reduce((s, i) => s + num(i.price), 0),
       adCost: counted.reduce((s, i) => s + (i.hasAds ? num(i.adCost) : 0), 0),
       adGmv: counted.reduce((s, i) => s + (i.hasAds && num(i.adCost) > 0 ? num(i.gmv) : 0), 0),
-      withAds: counted.filter(i => i.hasAds).length,
+      withAds: counted.filter(i => i.hasAds && !i.revenueOnly).length,
       cancel: counted.reduce((s, i) => s + num(i.cancelRefund), 0),
-      lives: counted.filter(i => isLiveCollab(i) && (num(i.gmv) > 0 || i.status === 'live_done' || i.status === 'has_orders')).length,
+      lives: counted.filter(i => !i.revenueOnly && isLiveCollab(i) && (num(i.gmv) > 0 || i.status === 'live_done' || i.status === 'has_orders')).length,
     }),
     [counted]
   );
@@ -417,7 +422,8 @@ export const BDKol: React.FC = () => {
         (staffFilter === 'all' || matchNames(i.staffName, staffFilter)) &&
         (storeFilter === 'all' || i.storeId === storeFilter) &&
         inPeriod(i) &&
-        !isRed(i)
+        !isRed(i) &&
+        !i.revenueOnly
     );
     return { all: base.length, video: base.filter(isVideoCollab).length, live: base.filter(isLiveCollab).length };
   }, [items, staffFilter, storeFilter, period, dup]);
@@ -426,7 +432,7 @@ export const BDKol: React.FC = () => {
   const todo = useMemo(
     () =>
       counted
-        .filter(i => i.nextActionDate && i.nextActionDate <= today && !['rejected', 'channel_locked'].includes(i.status))
+        .filter(i => !i.revenueOnly && i.nextActionDate && i.nextActionDate <= today && !['rejected', 'channel_locked'].includes(i.status))
         .sort((a, b) => (a.nextActionDate || '').localeCompare(b.nextActionDate || '')),
     [counted, today]
   );
@@ -439,8 +445,10 @@ export const BDKol: React.FC = () => {
         m[name] = { name, total: 0, gmv: 0, orders: 0 } as any;
         STATUSES.forEach(s => ((m[name] as any)[s.key] = 0));
       }
-      m[name].total += 1;
-      m[name][i.status] = (m[name][i.status] || 0) + 1;
+      if (!i.revenueOnly) {
+        m[name].total += 1;
+        m[name][i.status] = (m[name][i.status] || 0) + 1;
+      }
       m[name].gmv += num(i.gmv);
       m[name].orders += num(i.orders);
     });
@@ -947,8 +955,8 @@ export const BDKol: React.FC = () => {
                 { label: T('Doanh thu', '销售额'), value: `${sm(totals.gmv)} ₫`, sub: `${totals.orders.toLocaleString('vi-VN')} ${T('đơn', '单')}` },
                 collabTab === 'live'
                   ? { label: T('Số phiên live có kết quả', '有成果的直播场次'), value: String(totals.lives), sub: T('Đã live / đã ra đơn', '已直播 / 已出单') }
-                  : { label: T('KOC có doanh thu', '有销售额的达人'), value: String(counted.filter(i => num(i.gmv) > 0).length), sub: T(`trên ${counted.length} KOC`, `共 ${counted.length} 位达人`) },
-                { label: T('Có chạy quảng cáo', '投放广告'), value: String(totals.withAds), sub: T(`trên ${counted.length} dòng`, `共 ${counted.length} 行`) },
+                  : { label: T('KOC có doanh thu', '有销售额的达人'), value: String(new Set(counted.filter(i => num(i.gmv) > 0).map(i => norm(i.creatorId))).size), sub: T(`trên ${counts.total} KOC`, `共 ${counts.total} 位达人`) },
+                { label: T('Có chạy quảng cáo', '投放广告'), value: String(totals.withAds), sub: T(`trên ${counts.total} dòng`, `共 ${counts.total} 行`) },
                 { label: T('Chi phí quảng cáo', '广告费'), value: `${sm(totals.adCost)} ₫`, sub: totals.gmv > 0 ? T(`${((totals.adCost / totals.gmv) * 100).toFixed(1)}% doanh thu`, `占销售额 ${((totals.adCost / totals.gmv) * 100).toFixed(1)}%`) : '' },
                 { label: 'ROI', value: roi === null ? '—' : roi.toFixed(2), sub: T('Doanh thu ÷ chi phí QC (dòng có QC)', '销售额 ÷ 广告费（有投放）'), tone: roi === null ? '' : roi >= 3 ? 'text-emerald-700' : roi >= 1 ? 'text-amber-700' : 'text-rose-700' },
                 { label: T('Tỷ lệ hủy / hoàn', '取消/退款率'), value: cr === null ? '—' : `${cr.toFixed(1)}%`, sub: `${sm(totals.cancel)} ₫`, tone: cr !== null && cr > 15 ? 'text-rose-700' : '' },
@@ -1293,6 +1301,12 @@ export const BDKol: React.FC = () => {
                         <div className="text-xs text-slate-500">{i.productName || '—'}</div>
                       </td>
                       <td className="py-3 px-3">
+                        {i.revenueOnly ? (
+                          <span className="inline-block rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-xs text-emerald-800 whitespace-nowrap">
+                            {T('Doanh thu tuần', '周销售额')} {i.weekFrom ? `${i.weekFrom.slice(8)}/${i.weekFrom.slice(5, 7)}–` : ''}
+                            {(i.reportDate || '').slice(8)}/{(i.reportDate || '').slice(5, 7)}
+                          </span>
+                        ) : (
                         <select
                           value={i.status}
                           onChange={e => quickStatus(i, e.target.value as KolStatus)}
@@ -1304,6 +1318,7 @@ export const BDKol: React.FC = () => {
                             </option>
                           ))}
                         </select>
+                        )}
                         {i.needsNegotiation && (
                           <div className="text-[11px] text-[#b7791f] mt-1">{T('Cần thương lượng', '需谈判')}</div>
                         )}

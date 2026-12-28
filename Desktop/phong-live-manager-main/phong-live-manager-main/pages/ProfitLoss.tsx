@@ -5,7 +5,7 @@ import { formatCurrency } from '../utils/formatUtils';
 import { pick, useLang } from '../utils/i18n';
 import { isAdmin } from '../utils/permissionUtils';
 import { FixedItem, useProfitLoss, ymNow } from '../utils/profitLoss';
-import { parseSettlementText, Settlement, SETTLEMENT_FIELDS, SettlementKey, settlementTotals } from '../utils/settlement';
+import { monthFromSettlementText, parseSettlementText, Settlement, SETTLEMENT_FIELDS, SettlementKey, settlementTotals } from '../utils/settlement';
 
 /*
  * Lãi lỗ tháng (toàn công ty):
@@ -32,7 +32,7 @@ export const ProfitLoss: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [showSku, setShowSku] = useState(false);
   const [showSalary, setShowSalary] = useState(false);
-  const [stDlg, setStDlg] = useState<{ storeId: string; data: Settlement; paste: string } | null>(null);
+  const [stDlg, setStDlg] = useState<{ storeId: string; data: Settlement; paste: string; month?: string } | null>(null);
   const {
     pl,
     loading,
@@ -89,7 +89,18 @@ export const ProfitLoss: React.FC = () => {
       });
       data.at = new Date().toISOString();
       data.by = localStorage.getItem('currentUser') || '';
-      await saveSettlement(month, stDlg.storeId, data as any);
+      const target = stDlg.month || month;
+      await saveSettlement(target, stDlg.storeId, data as any);
+      if (target !== month) {
+        // Moved / entered for another month: remove it from the month on screen if it was here
+        if (settlements[stDlg.storeId]) await saveSettlement(month, stDlg.storeId, null);
+        const rest = { ...settlements };
+        delete rest[stDlg.storeId];
+        setSettlements(rest);
+        setStDlg(null);
+        alert(T(`Đã lưu vào tháng ${target.slice(5)}/${target.slice(0, 4)}.`, `已保存到 ${target}。`));
+        return;
+      }
       const next = { ...settlements, [stDlg.storeId]: data };
       setSettlements(next);
       const nextStore = stores.find(st => !next[st.id]);
@@ -223,6 +234,14 @@ export const ProfitLoss: React.FC = () => {
               </div>
             ))}
           </div>
+          {pl.settledNoFile > 0 && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              {T(
+                `Tháng ${month.slice(5)}/${month.slice(0, 4)} có ${pl.settledNoFile} cửa hàng đã nhập quyết toán nhưng chưa tải file đơn hàng (Tổng kết tháng), nên giá vốn của các cửa hàng này đang tạm tính theo tỷ lệ. Tải file đơn hàng tháng này để có giá vốn thực tế theo từng SKU. Nếu số quyết toán là của tháng khác, bấm Sửa ở bảng Quyết toán sàn để chuyển sang đúng tháng.`,
+                `${month} 有 ${pl.settledNoFile} 个店铺已录入结算但未上传订单文件，成本暂按比例估算。请上传本月订单文件；若结算属于其他月份，请在结算表点“编辑”改到正确月份。`
+              )}
+            </div>
+          )}
           {busy && <p className="text-sm text-[#1d6ae5]">{T('Đang tính lại số lượng bán theo SKU từ file đơn hàng…', '正在根据订单文件重新计算各SKU销量…')}</p>}
 
           <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
@@ -251,8 +270,14 @@ export const ProfitLoss: React.FC = () => {
                     value={pl.cogsEst}
                     minus
                     sub={T(
-                      `Tạm tính ${(pl.ratio * 100).toFixed(1)}% doanh thu cho ${pl.unmapped.length} SKU chưa có giá vốn${pl.staffNoItems ? ` và ${pl.staffNoItems} phiên live chưa nhập sản phẩm` : ''}`,
-                      `按销售额 ${(pl.ratio * 100).toFixed(1)}% 估算：${pl.unmapped.length} 个无成本SKU${pl.staffNoItems ? `、${pl.staffNoItems} 场未录商品的直播` : ''}`
+                      `Tạm tính ${(pl.ratio * 100).toFixed(1)}% doanh thu (tỷ lệ giá vốn thực tế${pl.ratioFrom && pl.ratioFrom !== month ? ` tháng ${pl.ratioFrom.slice(5)}/${pl.ratioFrom.slice(0, 4)}` : ' tháng này'}) cho: ${[
+                        pl.settledNoFile ? `${pl.settledNoFile} cửa hàng chưa tải file đơn hàng` : '',
+                        pl.unmapped.length ? `${pl.unmapped.length} SKU chưa có giá vốn` : '',
+                        pl.staffNoItems ? `${pl.staffNoItems} phiên live chưa nhập sản phẩm` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(', ')}`,
+                      `按销售额 ${(pl.ratio * 100).toFixed(1)}% 估算（${pl.ratioFrom || ''} 实际成本率）`
                     )}
                     onClick={() => setShowSku(v => !v)}
                   />
@@ -610,6 +635,16 @@ export const ProfitLoss: React.FC = () => {
             <div className="bg-white rounded-lg w-full max-w-2xl p-6 space-y-4 shadow-xl max-h-[92vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
               <h3 className="text-lg font-semibold text-slate-900">{T(`Quyết toán sàn tháng ${month.slice(5)}/${month.slice(0, 4)}`, `${month.slice(0, 4)}年${Number(month.slice(5))}月平台结算`)}</h3>
               <label className="block">
+                <span className="text-xs text-slate-500">{T('Tháng quyết toán', '结算月份')} *</span>
+                <select value={stDlg.month || month} onChange={e => setStDlg(d => (d ? { ...d, month: e.target.value } : d))} className="mt-1 w-full border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
+                  {months.map(m => (
+                    <option key={m} value={m}>
+                      {m.slice(5)}/{m.slice(0, 4)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block">
                 <span className="text-xs text-slate-500">{T('Cửa hàng', '店铺')} *</span>
                 <select value={stDlg.storeId} onChange={e => setStDlg(d => (d ? { ...d, storeId: e.target.value } : d))} className="mt-1 w-full border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
                   <option value="">—</option>
@@ -627,7 +662,8 @@ export const ProfitLoss: React.FC = () => {
                   onChange={e => {
                     const text = e.target.value;
                     const parsed = parseSettlementText(text);
-                    setStDlg(d => (d ? { ...d, paste: text, data: { ...d.data, ...parsed } } : d));
+                    const pm = monthFromSettlementText(text);
+                    setStDlg(d => (d ? { ...d, paste: text, data: { ...d.data, ...parsed }, month: pm && months.includes(pm) ? pm : d.month } : d));
                   }}
                   rows={3}
                   className="mt-1 w-full border border-slate-300 rounded-md px-3 py-2 text-sm"

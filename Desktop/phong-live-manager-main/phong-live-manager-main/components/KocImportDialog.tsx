@@ -107,6 +107,10 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
     const existing = new Set<string>();
     allItems.forEach(i => {
       const base = [plain(i.staffName), plain(i.creatorId), i.storeId || '', plain(i.productName)].join('|');
+      if (i.revenueOnly) {
+        existing.add(`${base}|${i.reportDate}|rev|${i.collabType}`);
+        return;
+      }
       existing.add(`${base}|${i.reportDate || localYmd(i.createdAt)}`);
       if (i.importedFrom) existing.add(`${base}|`);
     });
@@ -115,13 +119,85 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
     let already = 0;
     let repeatInFile = 0;
     const nowIso = new Date().toISOString();
+    const revenue: KolCollab[] = [];
+    const revByKey = new Map<string, KolCollab>();
+    let revAlready = 0;
     parsed.rows.forEach((r, idx) => {
-      const day = r.date || fallbackDate; // rows without a date take the date chosen below
-      if (!day) return;
       const staff = (admin && r.staffName) || reporter;
       const mapped = storeMap[plain(r.storeText)];
       const storeId = mapped && mapped !== NONE ? mapped : '';
       const base = [plain(staff), plain(r.creatorId), storeId, plain(r.productName)].join('|');
+      // Weekly revenue columns: one revenue line per week and per kind (video / live), dated the last day of the week
+      (r.weeks || []).forEach((w, wi) => {
+        const rowType = r.collabType === 'live' ? 'live' : 'video';
+        const parts: { type: 'video' | 'live'; gmv: number }[] = [];
+        if (w.video > 0) parts.push({ type: 'video', gmv: w.video });
+        if (w.live > 0) parts.push({ type: 'live', gmv: w.live });
+        if (w.gmv > 0) parts.push({ type: rowType, gmv: w.gmv });
+        if (!parts.length) parts.push({ type: rowType, gmv: 0 });
+        const total = parts.reduce((s, x) => s + x.gmv, 0);
+        let ordersLeft = w.orders;
+        let cancelLeft = w.cancel;
+        parts.forEach((x, pi) => {
+          const last = pi === parts.length - 1;
+          const share = total > 0 ? x.gmv / total : 1 / parts.length;
+          const orders = last ? ordersLeft : Math.round(w.orders * share);
+          const cancel = last ? cancelLeft : Math.round(w.cancel * share);
+          ordersLeft -= orders;
+          cancelLeft -= cancel;
+          const k = `${base}|${w.to}|rev|${x.type}`;
+          if (existing.has(k)) {
+            revAlready += 1;
+            return;
+          }
+          // Same KOC, shop, product and week on several lines of the file: add them up (the file's own totals do the same)
+          const same = revByKey.get(k);
+          if (same) {
+            same.gmv = (same.gmv || 0) + x.gmv;
+            same.orders = (same.orders || 0) + orders;
+            same.cancelOrders = (same.cancelOrders || 0) + cancel;
+            return;
+          }
+          const at = new Date(new Date(`${w.to}T18:00:00`).getTime() + (idx * 50 + wi * 2 + pi) * 1000).toISOString();
+          const rec: KolCollab = {
+            staffName: staff,
+            creatorId: r.creatorId,
+            creatorName: r.creatorName,
+            creatorType: 'KOC',
+            contactMethod: 'TikTok',
+            contactInfo: '',
+            storeId,
+            productName: r.productName,
+            status: 'has_orders',
+            needsNegotiation: false,
+            price: 0,
+            commissionRate: 0,
+            creatorRequests: '',
+            collabType: x.type,
+            contentLink: '',
+            orders,
+            gmv: x.gmv,
+            hasAds: false,
+            adCost: 0,
+            cancelRefund: 0,
+            cancelOrders: cancel,
+            nextAction: '',
+            nextActionDate: '',
+            notes: [`Doanh thu tuần ${w.label || `${w.from.slice(8)}/${w.from.slice(5, 7)}–${w.to.slice(8)}/${w.to.slice(5, 7)}`}`, cancel ? `hủy ${cancel} đơn` : '', w.note].filter(Boolean).join(' · '),
+            importedFrom: fileName,
+            revenueOnly: true,
+            weekFrom: w.from,
+            reportDate: w.to,
+            createdAt: at,
+            updatedAt: at,
+          };
+          revByKey.set(k, rec);
+          revenue.push(rec);
+        });
+      });
+
+      const day = r.date || fallbackDate; // rows without a date take the date chosen below
+      if (!day) return;
       const key = `${base}|${day}`;
       if (existing.has(key) || (!r.date && existing.has(`${base}|`))) {
         already += 1;
@@ -174,7 +250,33 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
     const dates = toAdd.map(x => localYmd(x.createdAt)).sort();
     const staffSet = [...new Set(toAdd.map(x => x.staffName))];
     const undated = parsed.rows.filter(r => !r.date).length;
-    return { toAdd, already, repeatInFile, red, byStatus, from: dates[0], to: dates[dates.length - 1], staffSet, undated };
+    revenue.forEach(x => {
+      const parts = (x.notes || '').split(' · ').filter(t => !/^hủy \d+ đơn$/.test(t));
+      if (x.cancelOrders) parts.splice(1, 0, `hủy ${x.cancelOrders} đơn`);
+      x.notes = parts.join(' · ');
+    });
+    const revTotal = revenue.reduce((s, x) => s + (x.gmv || 0), 0);
+    const revDays = revenue.map(x => x.reportDate || '').sort();
+    const revByMonth: Record<string, number> = {};
+    revenue.forEach(x => (revByMonth[(x.reportDate || '').slice(0, 7)] = (revByMonth[(x.reportDate || '').slice(0, 7)] || 0) + (x.gmv || 0)));
+    return {
+      toAdd: [...toAdd, ...revenue],
+      newCollabs: toAdd.length,
+      revenue: revenue.length,
+      revTotal,
+      revAlready,
+      revFrom: revDays[0],
+      revTo: revDays[revDays.length - 1],
+      revByMonth,
+      already,
+      repeatInFile,
+      red,
+      byStatus,
+      from: dates[0],
+      to: dates[dates.length - 1],
+      staffSet,
+      undated,
+    };
   }, [parsed, storeMap, allItems, reporter, admin, fileName, fallbackDate]);
 
   const save = async () => {
@@ -253,6 +355,42 @@ export const KocImportDialog: React.FC<Props> = ({ reporter, admin, stores, allI
                   <p className="text-xl font-semibold tabular-nums text-rose-700">{plan.red.toLocaleString('vi-VN')}</p>
                 </div>
               </div>
+
+              {parsed.weekBlocks > 0 && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3">
+                  <p className="font-medium text-slate-800">
+                    {T(
+                      `Doanh thu theo tuần: ${parsed.weekBlocks} tuần trong file, ${plan.revenue.toLocaleString('vi-VN')} dòng doanh thu mới · ${plan.revTotal.toLocaleString('vi-VN')} ₫`,
+                      `按周销售额：文件中 ${parsed.weekBlocks} 周，新增 ${plan.revenue.toLocaleString('vi-VN')} 行销售额 · ${plan.revTotal.toLocaleString('vi-VN')} ₫`
+                    )}
+                    {plan.revAlready > 0 && <span className="text-slate-500 font-normal">{T(` · ${plan.revAlready} dòng đã có, bỏ qua`, ` · ${plan.revAlready} 行已存在，跳过`)}</span>}
+                  </p>
+                  <p className="text-xs text-slate-600 mt-1">
+                    {T(
+                      'Mỗi tuần được tính vào ngày cuối tuần đó, tách doanh thu video và live. Dòng doanh thu chỉ cộng vào doanh thu, không tính thành KOC hợp tác mới và không bị tô đỏ trùng.',
+                      '每周计入该周最后一天，视频与直播分开。销售额行只计入销售额，不算新合作，也不会标红重复。'
+                    )}
+                  </p>
+                  <div className="flex flex-wrap gap-2 mt-2">
+                    {Object.entries(plan.revByMonth)
+                      .sort()
+                      .map(([m, v]) => (
+                        <span key={m} className="rounded-full bg-white border border-emerald-200 px-3 py-0.5 text-xs tabular-nums">
+                          {m.slice(5)}/{m.slice(0, 4)}: <b>{v.toLocaleString('vi-VN')} ₫</b>
+                        </span>
+                      ))}
+                  </div>
+                  {parsed.weekLabels.some(w => w.guessed) && (
+                    <p className="text-xs text-amber-700 mt-2">
+                      {T('Tuần không ghi ngày hoặc ghi sai, app tự xếp theo các tuần xung quanh: ', '未写日期或日期有误的周，按前后周推算：')}
+                      {parsed.weekLabels
+                        .filter(w => w.guessed)
+                        .map(w => `${w.label ? `"${w.label}" → ` : ''}${fmt(w.from)}–${fmt(w.to)}`)
+                        .join(', ')}
+                    </p>
+                  )}
+                </div>
+              )}
 
               <p className="text-slate-600">
                 {T('Từ ngày', '日期')} <b>{fmt(plan.from)}</b> {T('đến', '至')} <b>{fmt(plan.to)}</b>

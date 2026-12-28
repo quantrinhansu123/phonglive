@@ -244,6 +244,10 @@ export interface KolCollab {
   adCost?: number; // Chi phí quảng cáo (₫)
   cancelRefund?: number; // Tiền hàng bị hủy/hoàn (₫) → tỷ lệ hủy/hoàn = cancelRefund / gmv
   reportDate?: string; // Ngày báo cáo YYYY-MM-DD (nhân viên chọn); dùng để tính theo ngày/tháng
+  // Dòng doanh thu theo tuần (từ cột tuần của file báo cáo): chỉ cộng doanh thu, không tính là một lần hợp tác mới
+  revenueOnly?: boolean;
+  weekFrom?: string; // ngày đầu tuần YYYY-MM-DD (reportDate = ngày cuối tuần)
+  cancelOrders?: number; // số đơn hủy trong tuần
   createdAt?: string;
   updatedAt?: string;
 }

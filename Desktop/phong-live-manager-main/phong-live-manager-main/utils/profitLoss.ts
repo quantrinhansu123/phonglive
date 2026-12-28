@@ -8,6 +8,7 @@ import {
   fetchSettlements,
   fetchProducts,
   fetchShopProducts,
+  fetchShopSummary,
   fetchSkuMap,
   fetchSkuPack,
   fetchStores,
@@ -45,6 +46,7 @@ export const useProfitLoss = (month: string, enabled = true) => {
   const [products, setProducts] = useState<Product[]>([]);
   const [skuMap, setSkuMap] = useState<Record<string, string>>({});
   const [skuPack, setSkuPack] = useState<Record<string, number>>({});
+  const [refSum, setRefSum] = useState<{ month: string; sum: Record<string, any> } | null>(null);
   const [skuTitles, setSkuTitles] = useState<Record<string, string>>({});
   const [ads, setAds] = useState<Record<string, any>>({});
   const [reports, setReports] = useState<LiveReport[]>([]);
@@ -101,6 +103,17 @@ export const useProfitLoss = (month: string, enabled = true) => {
       setFixedSaved(!fromPrev);
       setLoading(false);
     });
+    // Latest earlier month with order files: its cost ratio is used for revenue that has no SKU quantities
+    (async () => {
+      let m = month;
+      for (let i = 0; i < 3; i++) {
+        m = prevMonth(m);
+        const d = await fetchShopSummary(m).catch(() => ({}));
+        if (stop) return;
+        if (Object.values(d || {}).some((x: any) => x?.sq?.length)) return setRefSum({ month: m, sum: d });
+      }
+      setRefSum(null);
+    })();
     return () => {
       stop = true;
     };
@@ -155,7 +168,7 @@ export const useProfitLoss = (month: string, enabled = true) => {
         x.pack = num(skuPack[x.sku]);
         x.how = 'saved';
       } else {
-        const g = guessPack(x.title);
+        const g = guessPack(x.title, p?.name);
         x.pack = g.pack;
         x.how = g.how;
       }
@@ -166,8 +179,30 @@ export const useProfitLoss = (month: string, enabled = true) => {
         Object.entries(perStoreSku).forEach(([id, m]) => m[x.sku] && (rows[id].cogs += m[x.sku].q * unit));
       } else unmappedRevenue += x.a;
     });
-    // SKUs without a product or cost price: same cost ratio as the SKUs that have one (shown separately as an estimate)
-    const ratio = mappedRevenue > 0 ? mappedCost / mappedRevenue : 0;
+    // Cost ratio for revenue without SKU detail: this month's SKUs that have a cost; if none, the latest earlier month with order files
+    const unitOf = (sku: string) => {
+      const p = products.find(pp => pp.id === skuMap[sku]);
+      const pack = num(skuPack[sku]) || guessPack(skuTitles[sku], p?.name).pack;
+      return pack * num(p?.costPrice);
+    };
+    let refRatio = 0;
+    if (refSum) {
+      let ra = 0;
+      let rc = 0;
+      Object.values(refSum.sum).forEach((x: any) =>
+        (x?.sq || []).forEach(([sku, q, a]: [string, number, number]) => {
+          const u = unitOf(sku);
+          if (u > 0) {
+            ra += a;
+            rc += q * u;
+          }
+        })
+      );
+      refRatio = ra > 0 ? rc / ra : 0;
+    }
+    const ownRatio = mappedRevenue > 0 ? mappedCost / mappedRevenue : 0;
+    const ratioFrom = ownRatio > 0 ? month : refRatio > 0 ? refSum!.month : '';
+    const ratio = ownRatio || refRatio;
     Object.values(skus).forEach(x => {
       if (x.pack * x.cost > 0) return;
       Object.entries(perStoreSku).forEach(([id, m]) => m[x.sku] && (rows[id].cogsEst += m[x.sku].a * ratio));
@@ -208,11 +243,20 @@ export const useProfitLoss = (month: string, enabled = true) => {
       if (c > 0) row(id, rows[id]?.source || 'file').com += c;
     });
     Object.values(rows).forEach(r => (r.fee = r.source === 'file' ? (r.revenue * feePct) / 100 : 0));
+    // Order-file stores whose totals have no SKU quantities yet: estimate
+    fileStores.forEach(id => !summaries[id].sq && (rows[id].cogsEst += rows[id].revenue * ratio));
+    let settledNoFile = 0;
     // Settlement entered for a store: its revenue, platform fees, shipping, affiliate commission and adjustments come from it
     Object.entries(settlements).forEach(([id, st]) => {
       const x = settlementTotals(st || {});
       if (!x.revenue && !x.costs) return;
       const r = row(id, rows[id]?.source || 'file');
+      // No order file this month for this store: cost of goods estimated on the settled revenue
+      if (!fileStores.includes(id)) {
+        r.cogs = 0;
+        r.cogsEst = x.revenue * ratio;
+        settledNoFile += 1;
+      }
       r.revenue = x.revenue;
       r.fee = x.fee;
       r.ship = x.ship;
@@ -263,6 +307,8 @@ export const useProfitLoss = (month: string, enabled = true) => {
       skuRows: Object.values(skus).sort((a, b) => b.a - a.a),
       unmappedRevenue,
       noQty,
+      ratioFrom,
+      settledNoFile,
       staffNoItems,
       ratio,
       wsRevenue,
@@ -289,7 +335,7 @@ export const useProfitLoss = (month: string, enabled = true) => {
       profit,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [summaries, affiliate, ads, reports, wholesale, kols, personnel, fixed, feePct, skuMap, skuPack, skuTitles, products, stores, month, settlements]);
+  }, [summaries, affiliate, ads, reports, wholesale, kols, personnel, fixed, feePct, skuMap, skuPack, skuTitles, products, stores, month, settlements, refSum]);
 
   return {
     pl,
