@@ -740,6 +740,27 @@ export const saveShopProducts = (products: Record<string, string>) => patchInChu
 export const saveAffiliateVideos = (month: string, storeId: string, videos: Record<string, unknown>) =>
   patchInChunks(`affiliate_videos/${month}/${storeId}`, videos);
 
+/** Two date ranges (YYYY-MM-DD) share at least one day. */
+export const periodsOverlap = (a: { from?: string; to?: string }, b: { from?: string; to?: string }) =>
+  !!a.from && !!a.to && !!b.from && !!b.to && a.from <= b.to && b.from <= a.to;
+
+/**
+ * Daily / weekly / monthly affiliate files: a new file replaces the records of earlier files whose dates overlap it
+ * (e.g. 1–14 then 1–21), and adds to files of other days (e.g. week 1 then week 2).
+ */
+export const replaceAffiliatePeriod = async (month: string, storeId: string, period: { from: string; to: string }, kind: 'creator' | 'video', videos: Record<string, unknown>) => {
+  const old = ((await getJson(`affiliate_videos/${month}/${storeId}`)) || {}) as Record<string, any>;
+  const drop: Record<string, null> = {};
+  Object.entries(old).forEach(([k, v]) => {
+    if (videos[k]) return;
+    const sameKind = kind === 'creator' ? v?.kind === 'creator' : v?.kind !== 'creator';
+    if (sameKind && periodsOverlap(v || {}, period)) drop[k] = null;
+  });
+  if (Object.keys(drop).length) await patchInChunks(`affiliate_videos/${month}/${storeId}`, drop);
+  await patchInChunks(`affiliate_videos/${month}/${storeId}`, videos);
+  return Object.keys(drop).length;
+};
+
 const getJson = async (path: string) => {
   const res = await fetch(`${FIREBASE_URL}/${path}.json`);
   if (!res.ok) throw new Error('Không tải được dữ liệu');

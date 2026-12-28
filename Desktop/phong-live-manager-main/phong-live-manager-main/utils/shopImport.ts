@@ -244,7 +244,7 @@ export const parseVideoFile = async (file: File, period: { from: string; to: str
     for (const r of rows.slice(1)) {
       const cr = String(r[c.creator] ?? '').trim();
       if (!cr) continue; // skips the description row
-      const key = fbKey(`cr_${cr.toLowerCase().replace(/^@/, '')}`);
+      const key = fbKey(`cr_${period.from}_${period.to}_${cr.toLowerCase().replace(/^@/, '')}`); // one record per creator and per file period (daily / weekly / monthly files)
       const rec: AffiliateVideo = {
         kind: 'creator',
         v: '',
@@ -283,7 +283,7 @@ export const parseVideoFile = async (file: File, period: { from: string; to: str
     const v = String(r[c.id] ?? '').trim();
     if (!/^\d{6,}$/.test(v)) continue; // skips the description row
     const pid = c.product >= 0 ? String(r[c.product] ?? '').trim() : '';
-    videos[fbKey(`${period.from}_${v}_${pid}`)] = {
+    videos[fbKey(`${period.from}_${period.to}_${v}_${pid}`)] = {
       v,
       cr: String(r[c.creator] ?? '').trim(),
       pd: c.date >= 0 ? dateMDY(r[c.date]) : '',

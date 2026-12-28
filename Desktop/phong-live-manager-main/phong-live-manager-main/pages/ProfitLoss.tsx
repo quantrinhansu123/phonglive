@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { saveFixedCosts, saveSettlement, saveSkuMap, saveSkuPack } from '../services/dataService';
+import { fetchSettlements, saveFixedCosts, saveSettlement, saveSkuMap, saveSkuPack } from '../services/dataService';
 import { exportToExcel } from '../utils/excelUtils';
 import { formatCurrency } from '../utils/formatUtils';
 import { pick, useLang } from '../utils/i18n';
 import { isAdmin } from '../utils/permissionUtils';
 import { FixedItem, useProfitLoss, ymNow } from '../utils/profitLoss';
-import { monthFromSettlementText, parseSettlementText, Settlement, SETTLEMENT_FIELDS, SettlementKey, settlementTotals } from '../utils/settlement';
+import { mergeSettlement, parseSettlementText, periodFromSettlementText, Settlement, SETTLEMENT_FIELDS, SettlementKey, SettlementPart, settlementParts, settlementTotals } from '../utils/settlement';
 
 /*
  * Lãi lỗ tháng (toàn công ty):
@@ -32,7 +32,7 @@ export const ProfitLoss: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [showSku, setShowSku] = useState(false);
   const [showSalary, setShowSalary] = useState(false);
-  const [stDlg, setStDlg] = useState<{ storeId: string; data: Settlement; paste: string; month?: string } | null>(null);
+  const [stDlg, setStDlg] = useState<{ storeId: string; data: Settlement; paste: string; from: string; to: string; editKey?: string; editMonth?: string } | null>(null);
   const {
     pl,
     loading,
@@ -78,33 +78,54 @@ export const ProfitLoss: React.FC = () => {
     setFixed(list => list.map(f => (f.id === id ? { ...f, ...patch } : f)));
     setFixedSaved(false);
   };
+  const monthRange = (m: string) => {
+    const [y, mo] = m.split('-').map(Number);
+    return { from: `${m}-01`, to: `${m}-${String(new Date(y, mo, 0).getDate()).padStart(2, '0')}` };
+  };
+  const newSt = (storeId: string) => setStDlg({ storeId, data: {}, paste: '', ...monthRange(month) });
+  /** Saves one settlement period (day / week / month). Periods of the store in that month overlapping it are replaced. */
   const saveSt = async () => {
-    if (!stDlg?.storeId) return;
+    if (!stDlg?.storeId || !stDlg.from || !stDlg.to || stDlg.from > stDlg.to) return;
     setSaving(true);
     try {
-      const data: Settlement = {};
+      const data: SettlementPart = { from: stDlg.from, to: stDlg.to };
       SETTLEMENT_FIELDS.forEach(f => {
         const n = Math.abs(num(stDlg.data[f.key]));
         if (n) data[f.key] = n;
       });
       data.at = new Date().toISOString();
       data.by = localStorage.getItem('currentUser') || '';
-      const target = stDlg.month || month;
-      await saveSettlement(target, stDlg.storeId, data as any);
+      const target = stDlg.to.slice(0, 7);
+      // Edited period moved out of its month: take it out there first
+      if (stDlg.editKey && stDlg.editMonth && stDlg.editMonth !== target) {
+        const src = stDlg.editMonth === month ? settlements : await fetchSettlements(stDlg.editMonth).catch(() => ({}));
+        const rest = settlementParts((src as any)[stDlg.storeId], stDlg.editMonth).filter(p => p.key !== stDlg.editKey);
+        await saveSettlement(stDlg.editMonth, stDlg.storeId, rest.length ? { periods: Object.fromEntries(rest.map(({ key, ...p }) => [key, p])) } : null);
+      }
+      const cur = target === month ? settlements : await fetchSettlements(target).catch(() => ({}));
+      const keep = settlementParts((cur as any)[stDlg.storeId], target).filter(p => p.key !== stDlg.editKey && !(p.from <= data.to && data.from <= p.to));
+      const replaced = settlementParts((cur as any)[stDlg.storeId], target).length - keep.length - (stDlg.editKey && stDlg.editMonth === target ? 1 : 0);
+      const record = { periods: { ...Object.fromEntries(keep.map(({ key, ...p }) => [key, p])), [`${data.from}_${data.to}`]: data } };
+      await saveSettlement(target, stDlg.storeId, record);
       if (target !== month) {
-        // Moved / entered for another month: remove it from the month on screen if it was here
-        if (settlements[stDlg.storeId]) await saveSettlement(month, stDlg.storeId, null);
-        const rest = { ...settlements };
-        delete rest[stDlg.storeId];
-        setSettlements(rest);
+        if (stDlg.editMonth === month) {
+          const rest = settlementParts(settlements[stDlg.storeId], month).filter(p => p.key !== stDlg.editKey);
+          setSettlements(x => {
+            const y = { ...x };
+            if (rest.length) y[stDlg.storeId] = { periods: Object.fromEntries(rest.map(({ key, ...p }) => [key, p])) };
+            else delete y[stDlg.storeId];
+            return y;
+          });
+        }
         setStDlg(null);
         alert(T(`Đã lưu vào tháng ${target.slice(5)}/${target.slice(0, 4)}.`, `已保存到 ${target}。`));
         return;
       }
-      const next = { ...settlements, [stDlg.storeId]: data };
+      const next = { ...settlements, [stDlg.storeId]: record };
       setSettlements(next);
-      const nextStore = stores.find(st => !next[st.id]);
-      if (nextStore && confirm(T(`Đã lưu ${storeName(stDlg.storeId)}. Nhập tiếp ${nextStore.name}?`, `已保存 ${storeName(stDlg.storeId)}。继续录入 ${nextStore.name}？`))) setStDlg({ storeId: nextStore.id, data: {}, paste: '' });
+      if (replaced > 0) alert(T(`Đã thay ${replaced} kỳ quyết toán cũ trùng ngày.`, `已替换 ${replaced} 个日期重叠的旧结算。`));
+      const nextStore = !stDlg.editKey && stores.find(st => !next[st.id]);
+      if (nextStore && confirm(T(`Đã lưu ${storeName(stDlg.storeId)}. Nhập tiếp ${nextStore.name}?`, `已保存 ${storeName(stDlg.storeId)}。继续录入 ${nextStore.name}？`))) newSt(nextStore.id);
       else setStDlg(null);
     } catch (e: any) {
       alert(e?.message || 'Lỗi');
@@ -112,15 +133,22 @@ export const ProfitLoss: React.FC = () => {
       setSaving(false);
     }
   };
-  const removeSt = async (id: string) => {
-    if (!confirm(T(`Xóa quyết toán tháng ${month.slice(5)}/${month.slice(0, 4)} của ${storeName(id)}?`, `删除 ${storeName(id)} ${month} 的结算？`))) return;
-    await saveSettlement(month, id, null);
+  const removeSt = async (id: string, key?: string) => {
+    const parts = settlementParts(settlements[id], month);
+    const p = parts.find(x => x.key === key);
+    const what = p ? `${fmtD(p.from)}–${fmtD(p.to)}` : T(`tháng ${month.slice(5)}/${month.slice(0, 4)}`, month);
+    if (!confirm(T(`Xóa quyết toán ${what} của ${storeName(id)}?`, `删除 ${storeName(id)} ${what} 的结算？`))) return;
+    const rest = key ? parts.filter(x => x.key !== key) : [];
+    const record = rest.length ? { periods: Object.fromEntries(rest.map(({ key: k, ...q }) => [k, q])) } : null;
+    await saveSettlement(month, id, record);
     setSettlements(x => {
       const y = { ...x };
-      delete y[id];
+      if (record) y[id] = record;
+      else delete y[id];
       return y;
     });
   };
+  const fmtD = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
 
   const savePack = async (sku: string, n: number) => {
     setSkuPack(m => ({ ...m, [sku]: n }));
@@ -237,7 +265,7 @@ export const ProfitLoss: React.FC = () => {
           {pl.settledNoFile > 0 && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
               {T(
-                `Tháng ${month.slice(5)}/${month.slice(0, 4)} có ${pl.settledNoFile} cửa hàng đã nhập quyết toán nhưng chưa tải file đơn hàng (Tổng kết tháng), nên giá vốn của các cửa hàng này đang tạm tính theo tỷ lệ. Tải file đơn hàng tháng này để có giá vốn thực tế theo từng SKU. Nếu số quyết toán là của tháng khác, bấm Sửa ở bảng Quyết toán sàn để chuyển sang đúng tháng.`,
+                `Tháng ${month.slice(5)}/${month.slice(0, 4)} có ${pl.settledNoFile} cửa hàng đã nhập quyết toán nhưng chưa tải file đơn hàng (Tổng kết tháng), nên giá vốn của các cửa hàng này đang tạm tính theo tỷ lệ. Tải file đơn hàng tháng này để có giá vốn thực tế theo từng SKU. Nếu số quyết toán là của tháng khác, bấm vào kỳ (ngày) dưới tên cửa hàng ở bảng Quyết toán sàn để sửa ngày cho đúng.`,
                 `${month} 有 ${pl.settledNoFile} 个店铺已录入结算但未上传订单文件，成本暂按比例估算。请上传本月订单文件；若结算属于其他月份，请在结算表点“编辑”改到正确月份。`
               )}
             </div>
@@ -409,7 +437,7 @@ export const ProfitLoss: React.FC = () => {
                 <h2 className="font-semibold text-slate-900">{T('Quyết toán sàn (结算金额)', '平台结算（结算金额）')}</h2>
                 <p className="text-sm text-slate-500">{T('Số tiền TikTok Shop thực trả theo từng cửa hàng: dùng thay cho phí sàn % và hoa hồng ước tính.', 'TikTok Shop 按店铺实际结算金额，替代平台费比例与预计佣金。')}</p>
               </div>
-              <button onClick={() => setStDlg({ storeId: '', data: {}, paste: '' })} className="rounded-md px-3 py-2 text-sm bg-[#1d6ae5] text-white hover:bg-[#1659c4]">
+              <button onClick={() => newSt('')} className="rounded-md px-3 py-2 text-sm bg-[#1d6ae5] text-white hover:bg-[#1659c4]">
                 {T('Nhập quyết toán', '录入结算')}
               </button>
             </div>
@@ -421,7 +449,7 @@ export const ProfitLoss: React.FC = () => {
                     {T(`Đã nhập ${Object.keys(settlements).length}/${stores.length} cửa hàng · Chưa nhập:`, `已录入 ${Object.keys(settlements).length}/${stores.length} 个店铺 · 未录入：`)}
                   </span>
                   {missing.map(st => (
-                    <button key={st.id} onClick={() => setStDlg({ storeId: st.id, data: {}, paste: '' })} className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs text-amber-800 hover:bg-amber-100">
+                    <button key={st.id} onClick={() => newSt(st.id)} className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs text-amber-800 hover:bg-amber-100">
                       + {st.name}
                     </button>
                   ))}
@@ -446,10 +474,29 @@ export const ProfitLoss: React.FC = () => {
                   </thead>
                   <tbody>
                     {Object.entries(settlements).map(([id, st]) => {
-                      const x = settlementTotals(st);
+                      const x = settlementTotals(mergeSettlement(st, month));
+                      const parts = settlementParts(st, month).sort((a, b) => a.from.localeCompare(b.from));
                       return (
-                        <tr key={id} className="border-b border-slate-100">
-                          <td className="py-2 px-2 font-medium text-slate-800">{storeName(id)}</td>
+                        <tr key={id} className="border-b border-slate-100 align-top">
+                          <td className="py-2 px-2">
+                            <p className="font-medium text-slate-800">{storeName(id)}</p>
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {parts.map(p => (
+                                <span key={p.key} className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600">
+                                  <button
+                                    onClick={() => setStDlg({ storeId: id, data: { ...p }, paste: '', from: p.from, to: p.to, editKey: p.key, editMonth: month })}
+                                    className="hover:text-[#1d6ae5]"
+                                    title={T('Sửa kỳ này', '编辑此期')}
+                                  >
+                                    {fmtD(p.from)}–{fmtD(p.to)}
+                                  </button>
+                                  <button onClick={() => removeSt(id, p.key)} className="text-slate-400 hover:text-rose-600" title={T('Xóa kỳ này', '删除此期')}>
+                                    ✕
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          </td>
                           <td className="py-2 px-2 text-right tabular-nums">{formatCurrency(x.revenue)}</td>
                           <td className="py-2 px-2 text-right tabular-nums">{formatCurrency(x.fee)}</td>
                           <td className="py-2 px-2 text-right tabular-nums">{formatCurrency(x.ship)}</td>
@@ -458,11 +505,11 @@ export const ProfitLoss: React.FC = () => {
                           <td className="py-2 px-2 text-right tabular-nums font-medium">{formatCurrency(x.total)}</td>
                           <td className="py-2 px-2 text-right tabular-nums">{x.revenue ? `${((x.costs / x.revenue) * 100).toFixed(1)}%` : '–'}</td>
                           <td className="py-2 px-2 text-right whitespace-nowrap">
-                            <button onClick={() => setStDlg({ storeId: id, data: { ...st }, paste: '' })} className="text-xs text-[#1d6ae5] hover:underline mr-3">
-                              {T('Sửa', '编辑')}
+                            <button onClick={() => newSt(id)} className="text-xs text-[#1d6ae5] hover:underline mr-3">
+                              + {T('Thêm kỳ', '添加一期')}
                             </button>
                             <button onClick={() => removeSt(id)} className="text-xs text-rose-600 hover:underline">
-                              {T('Xóa', '删除')}
+                              {T('Xóa hết', '全部删除')}
                             </button>
                           </td>
                         </tr>
@@ -471,7 +518,7 @@ export const ProfitLoss: React.FC = () => {
                   </tbody>
                   {Object.keys(settlements).length > 1 &&
                     (() => {
-                      const all = Object.values(settlements).map(st => settlementTotals(st));
+                      const all = Object.values(settlements).map(st => settlementTotals(mergeSettlement(st, month)));
                       const t = (k: 'revenue' | 'fee' | 'ship' | 'aff' | 'adj' | 'total' | 'costs') => all.reduce((a, x) => a + x[k], 0);
                       return (
                         <tfoot>
@@ -596,7 +643,7 @@ export const ProfitLoss: React.FC = () => {
                         <td className="py-2 px-2">
                           <span className="font-medium text-slate-800">{r.name}</span>
                           {r.settled ? (
-                            <span className="ml-2 text-xs text-emerald-700">{T('theo quyết toán', '按结算')}</span>
+                            <span className="ml-2 text-xs text-emerald-700">{r.partial ? T('phí theo tỷ lệ quyết toán các kỳ đã nhập', '费用按已录结算比例') : T('theo quyết toán', '按结算')}</span>
                           ) : (
                             r.source === 'staff' && <span className="ml-2 text-xs text-slate-400">{T('theo báo cáo live', '按直播报告')}</span>
                           )}
@@ -633,17 +680,20 @@ export const ProfitLoss: React.FC = () => {
         return (
           <div className="fixed inset-0 bg-black/30 z-[60] flex items-center justify-center p-4" onClick={() => !saving && setStDlg(null)}>
             <div className="bg-white rounded-lg w-full max-w-2xl p-6 space-y-4 shadow-xl max-h-[92vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-              <h3 className="text-lg font-semibold text-slate-900">{T(`Quyết toán sàn tháng ${month.slice(5)}/${month.slice(0, 4)}`, `${month.slice(0, 4)}年${Number(month.slice(5))}月平台结算`)}</h3>
-              <label className="block">
-                <span className="text-xs text-slate-500">{T('Tháng quyết toán', '结算月份')} *</span>
-                <select value={stDlg.month || month} onChange={e => setStDlg(d => (d ? { ...d, month: e.target.value } : d))} className="mt-1 w-full border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
-                  {months.map(m => (
-                    <option key={m} value={m}>
-                      {m.slice(5)}/{m.slice(0, 4)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <h3 className="text-lg font-semibold text-slate-900">{T('Nhập quyết toán sàn', '录入平台结算')}</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="text-xs text-slate-500">{T('Từ ngày', '开始日期')} *</span>
+                  <input type="date" value={stDlg.from} onChange={e => setStDlg(d => (d ? { ...d, from: e.target.value } : d))} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-2 text-sm" />
+                </label>
+                <label className="block">
+                  <span className="text-xs text-slate-500">{T('Đến ngày', '结束日期')} *</span>
+                  <input type="date" value={stDlg.to} onChange={e => setStDlg(d => (d ? { ...d, to: e.target.value } : d))} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-2 text-sm" />
+                </label>
+                <p className="col-span-2 text-[11px] text-slate-500 -mt-1">
+                  {T('Nhập theo ngày, tuần hay cả tháng đều được; các kỳ khác ngày được cộng dồn, kỳ trùng ngày với kỳ cũ sẽ thay kỳ cũ. Khi dán, app tự lấy ngày trong số liệu.', '按天、按周或按月录入均可；不同日期累加，与旧期重叠则替换。粘贴时自动识别日期。')}
+                </p>
+              </div>
               <label className="block">
                 <span className="text-xs text-slate-500">{T('Cửa hàng', '店铺')} *</span>
                 <select value={stDlg.storeId} onChange={e => setStDlg(d => (d ? { ...d, storeId: e.target.value } : d))} className="mt-1 w-full border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
@@ -662,8 +712,8 @@ export const ProfitLoss: React.FC = () => {
                   onChange={e => {
                     const text = e.target.value;
                     const parsed = parseSettlementText(text);
-                    const pm = monthFromSettlementText(text);
-                    setStDlg(d => (d ? { ...d, paste: text, data: { ...d.data, ...parsed }, month: pm && months.includes(pm) ? pm : d.month } : d));
+                    const pp = periodFromSettlementText(text);
+                    setStDlg(d => (d ? { ...d, paste: text, data: { ...d.data, ...parsed }, ...(pp || {}) } : d));
                   }}
                   rows={3}
                   className="mt-1 w-full border border-slate-300 rounded-md px-3 py-2 text-sm"
@@ -714,7 +764,7 @@ export const ProfitLoss: React.FC = () => {
                 <button onClick={() => setStDlg(null)} disabled={saving} className="px-4 py-2 text-sm border border-slate-300 rounded-md">
                   {T('Hủy', '取消')}
                 </button>
-                <button onClick={saveSt} disabled={saving || !stDlg.storeId || !x.revenue} className="px-5 py-2 text-sm bg-[#1d6ae5] text-white rounded-md disabled:opacity-50">
+                <button onClick={saveSt} disabled={saving || !stDlg.storeId || !x.revenue || !stDlg.from || !stDlg.to || stDlg.from > stDlg.to} className="px-5 py-2 text-sm bg-[#1d6ae5] text-white rounded-md disabled:opacity-50">
                   {saving ? T('Đang lưu…', '保存中…') : T('Lưu', '保存')}
                 </button>
               </div>

@@ -10,7 +10,7 @@ import {
   fetchShopUploads,
   fetchStores,
   logShopUpload,
-  saveAffiliateVideos,
+  replaceAffiliatePeriod,
   saveShopOrders,
   saveShopProducts,
 } from '../services/dataService';
@@ -401,7 +401,7 @@ export const MonthlySummary: React.FC = () => {
         const m = period.to.slice(0, 7);
         const unit = parsed.kind === 'creator' ? T('nhà sáng tạo', '位达人') : T('video', '条视频');
         setBusy(T(`Đang lưu ${parsed.rows} ${unit}…`, `正在保存 ${parsed.rows} ${unit}…`));
-        await saveAffiliateVideos(m, upload.storeId, parsed.videos);
+        const replaced = await replaceAffiliatePeriod(m, upload.storeId, period, parsed.kind === 'creator' ? 'creator' : 'video', parsed.videos);
         await logShopUpload({
           kind: 'videos',
           storeId: upload.storeId,
@@ -414,7 +414,7 @@ export const MonthlySummary: React.FC = () => {
         const gmvTotal = Object.values(parsed.videos).reduce((a, v) => a + (v.gmv || 0), 0);
         alert(
           T(
-            `Đã cập nhật ${parsed.rows} ${unit} (${fmtDay(period.from)}–${fmtDay(period.to)}), tổng GMV ${gmvTotal.toLocaleString('vi-VN')} ₫.`,
+            `Đã cập nhật ${parsed.rows} ${unit} (${fmtDay(period.from)}–${fmtDay(period.to)}), tổng GMV ${gmvTotal.toLocaleString('vi-VN')} ₫.${replaced ? ` Thay ${replaced} dòng của file cũ trùng ngày.` : ''}`,
             `已更新 ${parsed.rows} ${unit}（${fmtDay(period.from)}–${fmtDay(period.to)}），GMV 合计 ${gmvTotal.toLocaleString('vi-VN')} ₫。`
           )
         );
@@ -953,12 +953,12 @@ export const MonthlySummary: React.FC = () => {
             <p className="text-sm text-slate-500">
               {upload.kind === 'orders'
                 ? T(
-                    'File xuất từ Seller Center (Đơn hàng → Xuất). Tải lại tuần trùng sẽ cập nhật trạng thái hủy/hoàn mới nhất. Thông tin người mua không được lưu.',
-                    '从卖家中心导出的订单文件。重复上传同一周会更新最新的取消/退款状态。不保存买家信息。'
+                    'File xuất từ Seller Center (Đơn hàng → Xuất). Tải theo ngày, theo tuần hay cả tháng đều được: đơn nào có rồi thì cập nhật trạng thái hủy/hoàn mới nhất, đơn mới thì cộng thêm, đơn nằm ở tháng nào tính vào tháng đó. Thông tin người mua không được lưu.',
+                    '从卖家中心导出的订单文件。按天、按周或按月上传均可：已有订单更新最新取消/退款状态，新订单累加，按订单日期计入对应月份。不保存买家信息。'
                   )
                 : T(
-                    'File từ Affiliate Center: danh sách video (Video Analysis) hoặc danh sách nhà sáng tạo (达人名称, 达人归因 GMV…). Khoảng ngày lấy theo tên file (…_20261213-20261219 hoặc …_t11); không có thì lấy tháng đang xem, kiểm tra lại bên dưới.',
-                    '联盟中心文件：视频列表（视频分析）或达人列表（达人名称、达人归因 GMV…）。日期范围取自文件名（…_20261213-20261219 或 …_t11），否则取当前查看的月份，请在下方核对。'
+                    'File từ Affiliate Center: danh sách video (Video Analysis) hoặc danh sách nhà sáng tạo (达人名称, 达人归因 GMV…). Tải theo ngày, tuần hay tháng đều được. Khoảng ngày lấy theo tên file (…_20261213-20261219 hoặc …_t11), không có thì lấy tháng đang xem, kiểm tra lại bên dưới. Các khoảng ngày khác nhau được cộng dồn; file mới trùng ngày với file cũ thì thay file cũ.',
+                    '联盟中心文件：视频列表（视频分析）或达人列表（达人名称、达人归因 GMV…）。可按天、按周或按月上传。日期范围取自文件名（…_20261213-20261219 或 …_t11），否则取当前查看的月份，请在下方核对。不同日期范围累加；与旧文件日期重叠时替换旧文件。'
                   )}
             </p>
             <label className="block">

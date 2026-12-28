@@ -17,7 +17,7 @@ import {
 import { KolCollab, LiveReport, Personnel, Product, Store, WholesaleOrder } from '../types';
 import { affRecords, useMonthStoreData } from './monthData';
 import { computeDuplicates, reportDay } from '../pages/BDKol';
-import { Settlement, settlementTotals } from './settlement';
+import { mergeSettlement, SettlementRecord, settlementParts, settlementTotals } from './settlement';
 import { guessPack } from './skuPack';
 
 /*
@@ -58,7 +58,7 @@ export const useProfitLoss = (month: string, enabled = true) => {
   const [fixedSaved, setFixedSaved] = useState(true);
   const [fixedFromPrev, setFixedFromPrev] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [settlements, setSettlements] = useState<Record<string, Settlement>>({});
+  const [settlements, setSettlements] = useState<Record<string, SettlementRecord>>({});
   const { summaries, affiliate, busy } = useMonthStoreData(month, enabled);
 
   useEffect(() => {
@@ -132,7 +132,7 @@ export const useProfitLoss = (month: string, enabled = true) => {
     const share = elapsed / daysInMonth; // salary and fixed costs counted up to today in the running month
 
     const fileStores = Object.keys(summaries).filter(id => summaries[id] && num(summaries[id].net) !== 0);
-    const rows: Record<string, { id: string; name: string; revenue: number; cogs: number; cogsEst: number; ads: number; com: number; fee: number; ship: number; adj: number; settled: boolean; source: 'file' | 'staff' }> = {};
+    const rows: Record<string, { id: string; name: string; revenue: number; cogs: number; cogsEst: number; ads: number; com: number; fee: number; ship: number; adj: number; settled: boolean; partial?: boolean; source: 'file' | 'staff' }> = {};
     const row = (id: string, source: 'file' | 'staff') => (rows[id] ||= { id, name: storeName(id), revenue: 0, cogs: 0, cogsEst: 0, ads: 0, com: 0, fee: 0, ship: 0, adj: 0, settled: false, source });
 
     // 1. Stores with an order file: net revenue; cost of goods = quantity of each SKU × units per SKU × catalog cost
@@ -248,9 +248,24 @@ export const useProfitLoss = (month: string, enabled = true) => {
     let settledNoFile = 0;
     // Settlement entered for a store: its revenue, platform fees, shipping, affiliate commission and adjustments come from it
     Object.entries(settlements).forEach(([id, st]) => {
-      const x = settlementTotals(st || {});
+      const x = settlementTotals(mergeSettlement(st, month));
       if (!x.revenue && !x.costs) return;
       const r = row(id, rows[id]?.source || 'file');
+      // Settled only part of the days the order file covers (e.g. weekly settlements so far):
+      // keep the order-file revenue and apply the settled fee rates to it
+      const days = (a: string, b: string) => Math.round((new Date(b).getTime() - new Date(a).getTime()) / 864e5) + 1;
+      const covered = settlementParts(st, month).reduce((d, p) => d + days(p.from < `${month}-01` ? `${month}-01` : p.from, p.to), 0);
+      const sum = summaries[id];
+      if (fileStores.includes(id) && sum?.from && sum?.to && x.revenue > 0 && covered < days(sum.from, sum.to)) {
+        const k = r.revenue / x.revenue;
+        r.fee = x.fee * k;
+        r.ship = x.ship * k;
+        r.com = x.aff * k;
+        r.adj = x.adj * k;
+        r.settled = true;
+        r.partial = true;
+        return;
+      }
       // No order file this month for this store: cost of goods estimated on the settled revenue
       if (!fileStores.includes(id)) {
         r.cogs = 0;

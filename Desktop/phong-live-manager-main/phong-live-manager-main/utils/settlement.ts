@@ -100,3 +100,47 @@ export const monthFromSettlementText = (text: string): string | null => {
   if (m) return `${m[1]}-${m[2]}`;
   return null;
 };
+
+/* ---------------- periods: a store can be settled by day, week or month ----------------
+ * settlements/{month}/{storeId} = { periods: { "<from>_<to>": Settlement & {from, to} } }
+ * Older records are one Settlement for the whole month.
+ */
+export type SettlementPart = Settlement & { from: string; to: string };
+export type SettlementRecord = Settlement | { periods?: Record<string, SettlementPart> };
+
+const monthRange = (month: string) => {
+  const [y, m] = month.split('-').map(Number);
+  return { from: `${month}-01`, to: `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}` };
+};
+
+export const settlementParts = (rec: SettlementRecord | undefined, month: string): (SettlementPart & { key: string })[] => {
+  if (!rec) return [];
+  const periods = (rec as any).periods as Record<string, SettlementPart> | undefined;
+  if (periods) return Object.entries(periods).map(([key, p]) => ({ ...p, key }));
+  const r = monthRange(month);
+  return Object.keys(rec).some(k => k !== 'at' && k !== 'by') ? [{ ...(rec as Settlement), ...r, key: `${r.from}_${r.to}` }] : [];
+};
+
+/** All periods of a store in the month added up. */
+export const mergeSettlement = (rec: SettlementRecord | undefined, month: string): Settlement => {
+  const out: Settlement = {};
+  settlementParts(rec, month).forEach(p =>
+    SETTLEMENT_FIELDS.forEach(f => {
+      const v = Math.abs(Number(p[f.key]) || 0);
+      if (v) out[f.key] = (out[f.key] || 0) + v;
+    })
+  );
+  return out;
+};
+
+/** Settlement period in the pasted text ("2026年11月1日 - 2026年11月30日", "01/11/2026 - 30/11/2026", "2026-11-01 - 2026-11-30"). */
+export const periodFromSettlementText = (text: string): { from: string; to: string } | null => {
+  const ds: string[] = [];
+  const p2 = (n: string) => n.padStart(2, '0');
+  for (const m of text.matchAll(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g)) ds.push(`${m[1]}-${p2(m[2])}-${p2(m[3])}`);
+  if (ds.length < 2) for (const m of text.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)) ds.push(`${m[3]}-${p2(m[2])}-${p2(m[1])}`);
+  if (ds.length < 2) for (const m of text.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) ds.push(`${m[1]}-${m[2]}-${m[3]}`);
+  if (ds.length < 2) return null;
+  const [from, to] = [ds[0], ds[1]].sort();
+  return { from, to };
+};

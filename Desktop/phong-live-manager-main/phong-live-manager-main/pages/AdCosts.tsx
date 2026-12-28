@@ -88,7 +88,7 @@ export const AdCosts: React.FC = () => {
     const perStore = storeIds.map(id => {
       const a = ads[id] || {};
       const days = Object.values(a.days || {});
-      const camps = Object.values(a.camps || {});
+      const camps = Object.values(a.camps || {}).filter(Boolean);
       const dayCost = days.reduce((s, d) => s + num(d.c), 0);
       const campCost = camps.reduce((s, c) => s + num(c.c), 0);
       const live = camps.filter(c => c.t === 'live');
@@ -114,7 +114,7 @@ export const AdCosts: React.FC = () => {
         liveEntered,
         hasDaily: dayCost > 0,
         days: Object.keys(a.days || {}).length,
-        camps: camps.length,
+        camps: new Set(Object.entries(a.camps || {}).filter(([, c]) => c).map(([k, c]: [string, any]) => c.id || k)).size,
         rate: a.rate || 0,
         cur: a.cur || '',
       };
@@ -150,7 +150,21 @@ export const AdCosts: React.FC = () => {
     const inMonth = kols.filter(k => !red.has(k.id || '') && reportDay(k).slice(0, 7) === month);
     const campaigns = storeIds
       .flatMap(id =>
-        Object.entries(ads[id]?.camps || {}).map(([cid, c]) => {
+        Object.values(
+          Object.entries(ads[id]?.camps || {}).reduce((g: Record<string, any>, [key, c]: [string, any]) => {
+            if (!c) return g;
+            const cid = c.id || key;
+            const x = (g[cid] ||= { ...c, c: 0, g: 0, o: 0, v: 0, cid });
+            x.c += num(c.c);
+            x.g += num(c.g);
+            x.o += num(c.o);
+            x.v += num(c.v);
+            if (c.f && (!x.f || c.f < x.f)) x.f = c.f;
+            if (c.to && (!x.to || c.to > x.to)) x.to = c.to;
+            return g;
+          }, {})
+        ).map((c: any) => {
+          const cid = c.cid;
           const h = c.k && !/\s/.test(c.k) ? c.k : '';
           const rows = h ? kols.filter(k => handleOf(k.creatorId) === h && (!k.storeId || k.storeId === id)) : [];
           const staff = Array.from(new Set(rows.map(k => k.staffName).filter(Boolean)));
@@ -190,7 +204,14 @@ export const AdCosts: React.FC = () => {
         } else {
           const m = p.to.slice(0, 7);
           const patch: Record<string, unknown> = { cur: p.currency, rate: p.currency === 'VND' ? 1 : rate };
-          p.campaigns.forEach(c => (patch[`camps/${c.id}`] = { n: c.name, t: c.type, c: c.cost, g: c.gross, o: c.orders, v: c.views, k: c.target, f: c.from, to: c.to }));
+          // One record per campaign and per file period: weekly files add up; a file overlapping an earlier one replaces it
+          const keyOf = (c: { id: string; from: string; to: string }) => `${c.id}_${c.from}_${c.to}`;
+          p.campaigns.forEach(c => (patch[`camps/${keyOf(c)}`] = { id: c.id, n: c.name, t: c.type, c: c.cost, g: c.gross, o: c.orders, v: c.views, k: c.target, f: c.from, to: c.to }));
+          const old = ((await fetchAdCosts(m).catch(() => ({}))) as any)?.[upload.storeId]?.camps || {};
+          Object.entries(old).forEach(([k, v]: [string, any]) => {
+            if (patch[`camps/${k}`]) return;
+            if (v?.f && v?.to && v.f <= p.to && p.from <= v.to && (v.t || 'product') === (p.campaigns[0]?.type || v.t)) patch[`camps/${k}`] = null;
+          });
           await saveAdCosts(m, upload.storeId, patch);
         }
         const totalVnd = p.kind === 'daily' ? p.days.reduce((s, d) => s + d.cost, 0) : p.campaigns.reduce((s, c) => s + c.cost, 0);
@@ -480,8 +501,8 @@ export const AdCosts: React.FC = () => {
             <h3 className="text-lg font-semibold text-slate-900">{T('Tải file chi phí quảng cáo', '上传广告费文件')}</h3>
             <p className="text-sm text-slate-500">
               {T(
-                'File xuất từ TikTok Ads Manager: "Campaign overview data" (theo ngày) và file chiến dịch Live / Sản phẩm. Chọn được nhiều file cùng lúc. Tải lại file trùng kỳ sẽ ghi đè, không cộng dồn.',
-                'TikTok Ads Manager 导出的文件：“Campaign overview data”（按天）及直播/商品广告系列文件。可一次选择多个文件。重复上传同期文件会覆盖，不会重复累加。'
+                'File xuất từ TikTok Ads Manager: "Campaign overview data" (theo ngày) và file chiến dịch Live / Sản phẩm. Chọn được nhiều file cùng lúc. Tải theo ngày, tuần hay cả tháng đều được: các ngày khác nhau được cộng dồn, file trùng ngày với file cũ sẽ thay file cũ.',
+                'TikTok Ads Manager 导出的文件：“Campaign overview data”（按天）及直播/商品广告系列文件。可一次选择多个文件。按天、按周或按月上传均可：不同日期累加，与旧文件日期重叠则替换。'
               )}
             </p>
             <label className="block">
