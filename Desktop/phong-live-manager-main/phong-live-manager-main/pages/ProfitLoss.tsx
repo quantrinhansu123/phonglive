@@ -54,6 +54,8 @@ export const ProfitLoss: React.FC = () => {
     fixedFromPrev,
     setFixedFromPrev,
     storeName,
+    costOf,
+    skuSeller,
   } = useProfitLoss(month);
   const num = (v: unknown) => Number(v) || 0;
 
@@ -578,18 +580,22 @@ export const ProfitLoss: React.FC = () => {
                             <p className="truncate text-slate-800" title={u.title}>
                               {u.title || '–'}
                             </p>
-                            <p className="font-mono text-[11px] text-slate-400">{u.sku || '—'}</p>
+                            <p className="font-mono text-[11px] text-slate-400">
+                              {skuSeller[u.sku] ? <b className="text-slate-600">{skuSeller[u.sku]}</b> : null} {u.sku || '—'}
+                            </p>
                           </td>
                           <td className="py-1.5 px-2">
                             <select value={u.pid} onChange={e => mapSku(u.sku, e.target.value)} disabled={!u.sku} className={`border rounded-md px-2 py-1 bg-white max-w-[240px] ${u.pid ? 'border-slate-300' : 'border-amber-400'}`}>
                               <option value="">{T('— chọn sản phẩm —', '— 选择商品 —')}</option>
                               {products.map(p => (
                                 <option key={p.id} value={p.id}>
-                                  {p.name} ({formatCurrency(num(p.costPrice))})
+                                  {p.sku ? `[${p.sku}] ` : ''}
+                                  {p.name} ({formatCurrency(costOf(p.id))})
                                 </option>
                               ))}
                             </select>
                             {u.pid && !u.cost && <p className="text-[11px] text-rose-600 mt-0.5">{T('Sản phẩm chưa có giá vốn', '商品未填成本')}</p>}
+                            {u.pid && u.cost > 0 && u.costDerived && <p className="text-[11px] text-slate-500 mt-0.5">{T('Giá vốn tính từ sản phẩm lẻ cùng loại', '成本按同款单品计算')}</p>}
                           </td>
                           <td className="py-1.5 px-2 text-right">
                             <input

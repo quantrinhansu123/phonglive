@@ -67,6 +67,7 @@ export interface ShopOrderLine {
   st: string; // order status as exported
   x: 'cancel' | 'return' | ''; // cancelled / returned-refunded / normal
   sku: string;
+  ss?: string; // Seller SKU (mã SKU người bán), links the line to the product catalog
   q: number; // quantity
   rq: number; // returned quantity
   a: number; // SKU subtotal after discount (GMV of this line)
@@ -87,6 +88,7 @@ const channelOf = (v: unknown): OrderChannel => {
 export interface ParsedOrders {
   lines: Record<string, ShopOrderLine>; // key = orderId_skuId
   products: Record<string, string>; // sku → product name
+  sellerSkus: Record<string, string>; // sku id → Seller SKU
   from: string;
   to: string;
   orders: number;
@@ -101,6 +103,8 @@ export const parseOrdersFile = async (file: File): Promise<ParsedOrders> => {
     status: findCol(header, ['Order Status', '订单状态', 'Trạng thái đơn hàng']),
     ctype: findCol(header, ['Cancelation/Return Type', '取消/退货类型']),
     sku: findCol(header, ['SKU ID']),
+    seller: findCol(header, ['Seller SKU', '卖家 SKU', '卖家SKU', 'SKU người bán']),
+    variation: findCol(header, ['Variation', '规格', 'Phân loại']),
     product: findCol(header, ['Product Name', '商品名称', 'Tên sản phẩm']),
     qty: findCol(header, ['Quantity', '数量', 'Số lượng']),
     rqty: findCol(header, ['Sku Quantity of return']),
@@ -116,6 +120,7 @@ export const parseOrdersFile = async (file: File): Promise<ParsedOrders> => {
   }
   const lines: Record<string, ShopOrderLine> = {};
   const products: Record<string, string> = {};
+  const sellerSkus: Record<string, string> = {};
   const seenOrder = new Set<string>();
   let from = '';
   let to = '';
@@ -138,6 +143,7 @@ export const parseOrdersFile = async (file: File): Promise<ParsedOrders> => {
       st: status,
       x: cancelled ? 'cancel' : returned ? 'return' : '',
       sku,
+      ...(c.seller >= 0 && String(r[c.seller] ?? '').trim() ? { ss: String(r[c.seller]).trim() } : {}),
       q: int(r[c.qty]),
       rq: c.rqty >= 0 ? int(r[c.rqty]) : 0,
       a: money(r[c.sub]),
@@ -146,11 +152,17 @@ export const parseOrdersFile = async (file: File): Promise<ParsedOrders> => {
       cr: String(r[c.creator] ?? '').trim(),
       rs: c.reason >= 0 ? String(r[c.reason] ?? '').slice(0, 80) : '',
     };
-    if (!products[fbKey(sku)]) products[fbKey(sku)] = String(r[c.product] ?? '').slice(0, 90);
+    if (!products[fbKey(sku)]) {
+      // Product name with the variation in front ("【6kg‑1 túi】…"), so combos can be told apart
+      const variation = c.variation >= 0 ? String(r[c.variation] ?? '').trim() : '';
+      const name = String(r[c.product] ?? '').trim();
+      products[fbKey(sku)] = (variation && !name.includes(variation) ? `${/[【\[]/.test(variation) ? variation : `【${variation}】`} ${name}` : name).slice(0, 110);
+    }
+    if (c.seller >= 0 && String(r[c.seller] ?? '').trim()) sellerSkus[fbKey(sku)] = String(r[c.seller]).trim();
     if (!from || d < from) from = d;
     if (!to || d > to) to = d;
   }
-  return { lines, products, from, to, orders: seenOrder.size, rows: Object.keys(lines).length };
+  return { lines, products, sellerSkus, from, to, orders: seenOrder.size, rows: Object.keys(lines).length };
 };
 
 // ---------- affiliate videos ----------
@@ -317,4 +329,30 @@ export const exportSheets = (sheets: { name: string; rows: Record<string, unknow
   const wb = XLSX.utils.book_new();
   sheets.forEach(s => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(s.rows.length ? s.rows : [{}]), s.name.slice(0, 31)));
   XLSX.writeFile(wb, filename);
+};
+
+/**
+ * Links TikTok SKU ids to catalog products by Seller SKU (the code in the product list):
+ *   exact code → that product, 1 unit; "CODE*3" without its own catalog entry → product CODE, 3 units.
+ */
+export const matchSellerSkus = (sellerSkus: Record<string, string>, products: { id: string; sku?: string }[]) => {
+  const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '');
+  const byCode = new Map<string, string>();
+  products.forEach(p => p.sku && byCode.set(norm(p.sku), p.id));
+  const map: Record<string, string> = {};
+  const pack: Record<string, number> = {};
+  Object.entries(sellerSkus).forEach(([skuId, code]) => {
+    const c = norm(code);
+    if (byCode.has(c)) {
+      map[skuId] = byCode.get(c)!;
+      pack[skuId] = 1;
+      return;
+    }
+    const m = c.match(/^(.+?)\s*[*x×]\s*(\d+)$/);
+    if (m && byCode.has(m[1])) {
+      map[skuId] = byCode.get(m[1])!;
+      pack[skuId] = Number(m[2]);
+    }
+  });
+  return { map, pack };
 };

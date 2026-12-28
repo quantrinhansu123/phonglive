@@ -1,5 +1,6 @@
 import { KolCollab, Product } from '../types';
 import type { StoreMonthSummary } from './shopSummary';
+import { familyKeys } from './productFamily';
 
 /*
  * Splits KOC revenue from the store order files by BD staff, order by order:
@@ -7,9 +8,12 @@ import type { StoreMonthSummary } from './shopSummary';
  * (creator, SKU) goes to the BD person who entered that KOC for that product.
  *   1. Creator is one of the shop's own accounts → "shop's own" (not KOC).
  *   2. No BD entry for the creator → "KOC not taken by anyone".
- *   3. A BD entry for this creator and this product (same store first) → that person.
- *   4. Only one BD person has this creator → that person (product not matched but it is their KOC).
- *   5. Several people, none for this product → "not decided", listed for the admin to sort out.
+ *   3. A BD entry for this creator and this product (same store first) → that person. A combo counts as
+ *      the products in it (COMBO 3 TẨY BẾP = TẨY BẾP; COMBO GỘI + XẢ = GỘI and XẢ); if two people invited
+ *      different products of one mixed combo, its revenue is split between them.
+ *   4. The KOC was invited by BD but for other products → "sold products nobody invited" (not given to anyone).
+ *   5. SKU not linked to the catalog: compare product names; one clear match or a single person → that person,
+ *      otherwise "not decided", listed for the admin to sort out.
  * Revenue is the net amount (cancelled orders and refunds taken off).
  */
 
@@ -72,12 +76,23 @@ export interface UnclearRow {
   orders: number;
   candidates: string[];
 }
+export interface NotInvitedRow {
+  creator: string;
+  sku: string;
+  productId?: string;
+  storeId: string;
+  net: number;
+  orders: number;
+  staff: string[]; // BD people who have this KOC for other products
+}
 export interface Attribution {
   totalNet: number; // all orders that carry a creator account
   own: number; // shop's own accounts
   staff: Record<string, StaffRow>;
   unclear: UnclearRow[];
   unclearNet: number;
+  notInvited: NotInvitedRow[];
+  notInvitedNet: number;
   noBd: Record<string, { creator: string; net: number; orders: number; stores: Set<string> }>;
   noBdNet: number;
   unmappedSkuNet: number; // revenue whose SKU is not linked to a catalog product yet
@@ -102,6 +117,8 @@ export const attributeKoc = (
     staff: {},
     unclear: [],
     unclearNet: 0,
+    notInvited: [],
+    notInvitedNet: 0,
     noBd: {},
     noBdNet: 0,
     unmappedSkuNet: 0,
@@ -110,20 +127,27 @@ export const attributeKoc = (
   };
 
   // BD entries by creator, oldest first (the first person to enter a KOC + product keeps it)
-  const byCreator = new Map<string, { staff: string; storeId: string; pid?: string; at: string; words: Set<string> }[]>();
+  const byCreator = new Map<string, { staff: string; storeId: string; pid?: string; at: string; words: Set<string>; keys: string[] }[]>();
   kols
     .filter(k => k.id && !redIds.has(k.id) && handleOf(k.creatorId))
     .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
     .forEach(k => {
       const h = handleOf(k.creatorId);
       const list = byCreator.get(h) || [];
-      list.push({ staff: k.staffName || '—', storeId: k.storeId || '', pid: productIdOfName(k.productName, products), at: k.createdAt || '', words: textWords(k.productName || '') });
+      list.push({ staff: k.staffName || '—', storeId: k.storeId || '', pid: productIdOfName(k.productName, products), at: k.createdAt || '', words: textWords(k.productName || ''), keys: familyKeys(k.productName || '') });
       byCreator.set(h, list);
     });
   const own = new Set<string>();
   Object.entries(shopAccounts || {}).forEach(([sid, list]) => (list || []).forEach(h => own.add(`${sid}|${handleOf(h)}`)));
 
   const unclear = new Map<string, UnclearRow>();
+  const notInvited = new Map<string, NotInvitedRow>();
+  const keysOfPid = new Map<string, string[]>();
+  const soldKeys = (pid?: string) => {
+    if (!pid) return [];
+    if (!keysOfPid.has(pid)) keysOfPid.set(pid, familyKeys(products.find(p => p.id === pid)?.name || ''));
+    return keysOfPid.get(pid)!;
+  };
   // Per store: the order file (creator + SKU per order) when uploaded; otherwise the affiliate file
   // (creator totals, no SKU: split by creator only).
   const detail: Record<string, [string, string, number, number, number][]> = {};
@@ -165,22 +189,62 @@ export const attributeKoc = (
       }
       const sameStore = entries.filter(e => e.storeId === sid);
       const pool = sameStore.length ? sameStore : entries;
-      const byProduct = pid ? pool.find(e => e.pid === pid) || entries.find(e => e.pid === pid) : undefined;
       const people = [...new Set(entries.map(e => e.staff))];
-      // Several people and no SKU link: compare each person's product text with the shop's product title.
-      let byName: (typeof entries)[number] | undefined;
-      if (!byProduct && people.length > 1) {
-        const sw = textWords(`${skuTitles[sku] || ''} ${pid ? products.find(p => p.id === pid)?.name || '' : ''}`);
+      const give = (who: string, share: number, how: 'product' | 'name' | 'only') => {
+        const n = net * share;
+        const o = orders * share;
+        const r = (out.staff[who] ||= { staff: who, net: 0, gross: 0, orders: 0, kocs: new Set(), products: new Set(), matchedByProduct: 0, matchedByName: 0, byKoc: {} });
+        const bk = (r.byKoc[h] ||= { creator: cr, net: 0, orders: 0 });
+        bk.net += n;
+        bk.orders += o;
+        r.net += n;
+        r.gross += gross * share;
+        r.orders += o;
+        r.kocs.add(h);
+        if (pid) r.products.add(pid);
+        if (how === 'product') r.matchedByProduct += n;
+        else if (how === 'name') r.matchedByName += n;
+      };
+
+      // Product of the sale known (SKU linked to the catalog): only the people who invited this product (family)
+      const sk = soldKeys(pid);
+      if (sk.length) {
+        const hit = (list: typeof entries) => [...new Set(list.filter(e => e.keys.some(k => sk.includes(k)) || (e.pid && e.pid === pid)).map(e => e.staff))];
+        let who = hit(pool);
+        if (!who.length && pool !== entries) who = hit(entries);
+        if (!who.length) {
+          // Typed product names (no catalog name): compare the words with the sold product
+          const sw = textWords(`${products.find(p => p.id === pid)?.name || ''} ${skuTitles[sku] || ''}`);
+          const scored = people
+            .map(staff => ({ staff, score: Math.max(0, ...entries.filter(e => e.staff === staff && !e.pid).map(e => overlap(e.words, sw))) }))
+            .sort((a, b) => b.score - a.score);
+          if (scored[0] && scored[0].score >= 2 && scored[0].score > (scored[1]?.score || 0)) {
+            give(scored[0].staff, 1, 'name');
+            return;
+          }
+          const k = `${h}|${sku}|${sid}`;
+          const u = notInvited.get(k) || { creator: cr, sku, productId: pid, storeId: sid, net: 0, orders: 0, staff: people };
+          u.net += net;
+          u.orders += orders;
+          notInvited.set(k, u);
+          out.notInvitedNet += net;
+          return;
+        }
+        who.forEach(w => give(w, 1 / who.length, 'product'));
+        return;
+      }
+
+      // SKU not linked yet: compare product names; a single person keeps their KOC
+      let byName: string | undefined;
+      if (people.length > 1) {
+        const sw = textWords(skuTitles[sku] || '');
         if (sw.size) {
-          const scored = people.map(staff => ({
-            staff,
-            score: Math.max(0, ...entries.filter(e => e.staff === staff).map(e => overlap(e.words, sw))),
-          }));
+          const scored = people.map(staff => ({ staff, score: Math.max(0, ...entries.filter(e => e.staff === staff).map(e => overlap(e.words, sw))) }));
           scored.sort((a, b) => b.score - a.score);
-          if (scored[0].score >= 2 && scored[0].score > (scored[1]?.score || 0)) byName = entries.find(e => e.staff === scored[0].staff);
+          if (scored[0].score >= 2 && scored[0].score > (scored[1]?.score || 0)) byName = scored[0].staff;
         }
       }
-      const who = byProduct ? byProduct.staff : byName ? byName.staff : people.length === 1 ? people[0] : '';
+      const who = byName || (people.length === 1 ? people[0] : '');
       if (!who) {
         const k = `${h}|${sku}|${sid}`;
         const u = unclear.get(k) || { creator: cr, sku, productId: pid, storeId: sid, net: 0, orders: 0, candidates: people };
@@ -190,19 +254,10 @@ export const attributeKoc = (
         out.unclearNet += net;
         return;
       }
-      const r = (out.staff[who] ||= { staff: who, net: 0, gross: 0, orders: 0, kocs: new Set(), products: new Set(), matchedByProduct: 0, matchedByName: 0, byKoc: {} });
-      const bk = (r.byKoc[h] ||= { creator: cr, net: 0, orders: 0 });
-      bk.net += net;
-      bk.orders += orders;
-      r.net += net;
-      r.gross += gross;
-      r.orders += orders;
-      r.kocs.add(h);
-      if (pid) r.products.add(pid);
-      if (byProduct) r.matchedByProduct += net;
-      else if (byName) r.matchedByName += net;
+      give(who, 1, byName ? 'name' : 'only');
     });
   });
   out.unclear = [...unclear.values()].sort((a, b) => b.net - a.net);
+  out.notInvited = [...notInvited.values()].sort((a, b) => b.net - a.net);
   return out;
 };

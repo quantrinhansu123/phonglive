@@ -13,6 +13,10 @@ import {
   replaceAffiliatePeriod,
   saveShopOrders,
   saveShopProducts,
+  fetchProducts,
+  saveSkuMap,
+  saveSkuPack,
+  saveSkuSeller,
 } from '../services/dataService';
 import { KolCollab, LiveReport, Store } from '../types';
 import { formatCurrency } from '../utils/formatUtils';
@@ -26,6 +30,7 @@ import {
   periodFromName,
   monthPeriod,
   ShopOrderLine,
+  matchSellerSkus,
 } from '../utils/shopImport';
 import { computeDuplicates, reportDay } from './BDKol';
 import { isCurrent, summarizeLines } from '../utils/shopSummary';
@@ -381,6 +386,18 @@ export const MonthlySummary: React.FC = () => {
           await saveShopOrders(m, upload.storeId, recs);
         }
         await saveShopProducts(parsed.products);
+        // Seller SKU in the file = SKU code in the product list: link them (and combo units) automatically
+        let linked = 0;
+        if (Object.keys(parsed.sellerSkus).length) {
+          const prods = await fetchProducts().catch(() => []);
+          const { map, pack } = matchSellerSkus(parsed.sellerSkus, prods as { id: string; sku?: string }[]);
+          linked = Object.keys(map).length;
+          if (linked) {
+            await saveSkuMap(map);
+            await saveSkuPack(pack);
+          }
+          await saveSkuSeller(parsed.sellerSkus);
+        }
         await logShopUpload({
           kind: 'orders',
           storeId: upload.storeId,
@@ -391,7 +408,13 @@ export const MonthlySummary: React.FC = () => {
           orders: parsed.orders,
           by: localStorage.getItem('currentUser') || '',
         });
-        alert(T(`Đã cập nhật ${parsed.orders} đơn (${fmtDay(parsed.from)}–${fmtDay(parsed.to)}).`, `已更新 ${parsed.orders} 个订单（${fmtDay(parsed.from)}–${fmtDay(parsed.to)}）。`));
+        const skuCount = Object.keys(parsed.sellerSkus).length;
+        alert(
+          T(
+            `Đã cập nhật ${parsed.orders} đơn (${fmtDay(parsed.from)}–${fmtDay(parsed.to)}).${skuCount ? ` Đã ghép ${linked}/${skuCount} SKU với danh mục sản phẩm theo mã SKU người bán.` : ''}`,
+            `已更新 ${parsed.orders} 个订单（${fmtDay(parsed.from)}–${fmtDay(parsed.to)}）。${skuCount ? `已按卖家SKU匹配 ${linked}/${skuCount} 个SKU。` : ''}`
+          )
+        );
         if (parsed.from && parsed.from.slice(0, 7) !== month) setMonth(parsed.from.slice(0, 7));
       } else {
         const period = upload.from && upload.to ? { from: upload.from, to: upload.to } : periodFromName(upload.file.name);

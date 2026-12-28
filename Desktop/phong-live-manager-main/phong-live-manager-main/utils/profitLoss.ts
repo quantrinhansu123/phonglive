@@ -11,6 +11,7 @@ import {
   fetchShopSummary,
   fetchSkuMap,
   fetchSkuPack,
+  fetchSkuSeller,
   fetchStores,
   fetchWholesale,
 } from '../services/dataService';
@@ -19,6 +20,7 @@ import { affRecords, useMonthStoreData } from './monthData';
 import { computeDuplicates, reportDay } from '../pages/BDKol';
 import { mergeSettlement, SettlementRecord, settlementParts, settlementTotals } from './settlement';
 import { guessPack } from './skuPack';
+import { isCombo, makeCostOf } from './productFamily';
 
 /*
  * Lãi lỗ tháng (toàn công ty), dùng chung cho trang Lãi lỗ và Dashboard:
@@ -46,6 +48,7 @@ export const useProfitLoss = (month: string, enabled = true) => {
   const [products, setProducts] = useState<Product[]>([]);
   const [skuMap, setSkuMap] = useState<Record<string, string>>({});
   const [skuPack, setSkuPack] = useState<Record<string, number>>({});
+  const [skuSeller, setSkuSeller] = useState<Record<string, string>>({});
   const [refSum, setRefSum] = useState<{ month: string; sum: Record<string, any> } | null>(null);
   const [skuTitles, setSkuTitles] = useState<Record<string, string>>({});
   const [ads, setAds] = useState<Record<string, any>>({});
@@ -73,8 +76,10 @@ export const useProfitLoss = (month: string, enabled = true) => {
       fetchKolCollabs().catch(() => []),
       fetchPersonnel().catch(() => []),
       fetchSkuPack().catch(() => ({})),
-    ]).then(([st, p, m, t, r, w, k, ps, pk]) => {
+      fetchSkuSeller().catch(() => ({})),
+    ]).then(([st, p, m, t, r, w, k, ps, pk, sl]) => {
       setSkuPack((pk as any) || {});
+      setSkuSeller((sl as any) || {});
       setStores(st.filter(s => s.id !== 'all'));
       setProducts(p);
       setSkuMap(m || {});
@@ -120,7 +125,9 @@ export const useProfitLoss = (month: string, enabled = true) => {
   }, [month, enabled]);
 
   const storeName = (id: string) => stores.find(s => s.id === id)?.name || id;
-  const costOf = (productId?: string) => num(products.find(p => p.id === productId)?.costPrice);
+  // Catalog cost; combos / duplicated entries without a cost take it from the single product of the same family
+  const costInfo = useMemo(() => makeCostOf(products), [products]);
+  const costOf = (productId?: string) => costInfo(productId).cost;
 
   /* ---------------- figures ---------------- */
   const pl = useMemo(() => {
@@ -136,7 +143,7 @@ export const useProfitLoss = (month: string, enabled = true) => {
     const row = (id: string, source: 'file' | 'staff') => (rows[id] ||= { id, name: storeName(id), revenue: 0, cogs: 0, cogsEst: 0, ads: 0, com: 0, fee: 0, ship: 0, adj: 0, settled: false, source });
 
     // 1. Stores with an order file: net revenue; cost of goods = quantity of each SKU × units per SKU × catalog cost
-    type SkuRow = { sku: string; title: string; pid: string; name: string; cost: number; pack: number; how: 'saved' | 'title' | 'default'; q: number; a: number; stores: Set<string> };
+    type SkuRow = { sku: string; title: string; pid: string; name: string; cost: number; costDerived?: boolean; pack: number; how: 'saved' | 'title' | 'default'; q: number; a: number; stores: Set<string> };
     const skus: Record<string, SkuRow> = {};
     let noQty = 0;
     fileStores.forEach(id => {
@@ -163,10 +170,15 @@ export const useProfitLoss = (month: string, enabled = true) => {
     Object.values(skus).forEach(x => {
       const p = products.find(pp => pp.id === x.pid);
       x.name = p?.name || '';
-      x.cost = num(p?.costPrice);
+      x.cost = costOf(x.pid);
+      x.costDerived = costInfo(x.pid).derived;
       if (skuPack[x.sku]) {
         x.pack = num(skuPack[x.sku]);
         x.how = 'saved';
+      } else if (p && isCombo(p)) {
+        // The catalog item is the combo itself: its cost already covers every unit
+        x.pack = 1;
+        x.how = 'title';
       } else {
         const g = guessPack(x.title, p?.name);
         x.pack = g.pack;
@@ -182,8 +194,8 @@ export const useProfitLoss = (month: string, enabled = true) => {
     // Cost ratio for revenue without SKU detail: this month's SKUs that have a cost; if none, the latest earlier month with order files
     const unitOf = (sku: string) => {
       const p = products.find(pp => pp.id === skuMap[sku]);
-      const pack = num(skuPack[sku]) || guessPack(skuTitles[sku], p?.name).pack;
-      return pack * num(p?.costPrice);
+      const pack = num(skuPack[sku]) || (p && isCombo(p) ? 1 : guessPack(skuTitles[sku], p?.name).pack);
+      return pack * costOf(p?.id);
     };
     let refRatio = 0;
     if (refSum) {
@@ -374,5 +386,7 @@ export const useProfitLoss = (month: string, enabled = true) => {
     fixedFromPrev,
     setFixedFromPrev,
     storeName,
+    costOf,
+    skuSeller,
   };
 };

@@ -925,6 +925,9 @@ export const saveSkuPack = async (patch: Record<string, number | null>) => {
   const res = await fetch(`${FIREBASE_URL}/sku_pack.json`, { method: 'PATCH', body: JSON.stringify(patch), headers: { 'Content-Type': 'application/json' } });
   if (!res.ok) throw new Error('Không lưu được');
 };
+/** TikTok SKU id → Seller SKU, sku_seller/{skuId} = code (from the order files) */
+export const fetchSkuSeller = (): Promise<Record<string, string>> => getJson('sku_seller').then(d => d || {});
+export const saveSkuSeller = (patch: Record<string, string>) => patchInChunks('sku_seller', patch, 5000);
 export const fetchSkuMap = (): Promise<Record<string, string>> => getJson('sku_map').then(d => d || {});
 export const saveSkuMap = async (patch: Record<string, string | null>) => {
   const res = await fetch(`${FIREBASE_URL}/sku_map.json`, {

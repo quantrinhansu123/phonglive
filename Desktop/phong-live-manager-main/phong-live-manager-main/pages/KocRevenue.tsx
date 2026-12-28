@@ -252,6 +252,14 @@ export const KocRevenue: React.FC = () => {
           [T('Số KOC', '达人数')]: 1,
           [T('Ghi chú', '备注')]: `${storeName(u.storeId)} · ${productName(u.productId) || skuTitles[u.sku] || u.sku} · ${u.candidates.join(', ')}`,
         })),
+        ...att.notInvited.map(u => ({
+          [T('Loại', '类型')]: T('Sản phẩm BD không mời', 'BD未邀约商品'),
+          [T('Tên', '名称')]: `@${u.creator}`,
+          [T('Doanh thu thực', '实际销售额')]: u.net,
+          [T('Số đơn', '订单数')]: u.orders,
+          [T('Số KOC', '达人数')]: 1,
+          [T('Ghi chú', '备注')]: `${storeName(u.storeId)} · ${productName(u.productId) || skuTitles[u.sku] || u.sku} · ${u.staff.join(', ')}`,
+        })),
         ...noBdRows.map(r => ({
           [T('Loại', '类型')]: T('KOC chưa ai nhận', '无人负责的达人'),
           [T('Tên', '名称')]: `@${r.creator}`,
@@ -345,10 +353,11 @@ export const KocRevenue: React.FC = () => {
           </div>
 
           {/* Totals */}
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
             {[
               { label: T('Doanh thu đơn có tài khoản bán hộ', '有达人账号的订单销售额'), value: att.totalNet, sub: T('thực nhận', '实收'), big: true },
               { label: T('Đã chia cho nhân viên BD', '已分配给BD员工'), value: staffTotal, sub: pct(staffTotal), tone: 'text-emerald-700' },
+              { label: T('KOC bán sản phẩm BD không mời', 'BD未邀约的商品'), value: att.notInvitedNet, sub: pct(att.notInvitedNet), tone: att.notInvitedNet > 0 ? 'text-slate-700' : '' },
               { label: T('Chưa xác định (nhiều NV, không khớp SP)', '未确定（多人负责，商品不匹配）'), value: att.unclearNet, sub: pct(att.unclearNet), tone: att.unclearNet > 0 ? 'text-amber-700' : '' },
               { label: T('KOC chưa ai nhập', '无人录入的达人'), value: att.noBdNet, sub: pct(att.noBdNet), tone: 'text-rose-700' },
               { label: T('Tài khoản của shop', '店铺自有账号'), value: att.own, sub: pct(att.own) },
@@ -504,10 +513,55 @@ export const KocRevenue: React.FC = () => {
             </div>
             <p className="text-xs text-slate-500 mt-3">
               {T(
-                '"Khớp theo sản phẩm": phần doanh thu chia được nhờ đúng KOC + đúng sản phẩm (theo mã SKU đã ghép, hoặc so tên sản phẩm nhân viên nhập với tên sản phẩm trên shop). Phần còn lại là KOC chỉ có một nhân viên phụ trách nên tính hết cho người đó.',
+                '"Khớp theo sản phẩm": doanh thu chia theo đúng KOC + đúng sản phẩm bạn đó mời (combo tính theo sản phẩm trong combo; combo nhiều loại mà 2 bạn mời 2 loại thì chia đôi). Sản phẩm KOC bán mà không bạn nào mời thì không tính cho ai (bảng "KOC bán sản phẩm BD không mời"). Phần còn lại là đơn chưa ghép được SKU với danh mục, tạm tính cho bạn duy nhất phụ trách KOC đó.',
                 '“按商品匹配”：达人与商品均匹配的部分。其余为该达人只有一位员工负责，全部计入该员工。'
               )}
             </p>
+          </div>
+
+          {/* Sold products nobody invited */}
+          <div className={card}>
+            <h3 className="text-[15px] font-semibold text-slate-900 mb-1">
+              {T('KOC bán sản phẩm BD không mời', 'BD未邀约的商品')} <span className="text-xs text-slate-500">{att.notInvited.length}</span>
+            </h3>
+            <p className="text-xs text-slate-500 mb-3">
+              {T(
+                'KOC đã được nhân viên mời cho sản phẩm khác, nhưng đơn này là sản phẩm không ai mời. Doanh thu này không tính cho nhân viên nào. Nếu bạn nào có mời sản phẩm này, bổ sung sản phẩm cho KOC ở Team BD là doanh thu tự chia lại.',
+                '该达人由员工邀约了其他商品，此订单商品无人邀约，不计入任何员工。如有员工邀约此商品，请在BD团队补充后自动重新分配。'
+              )}
+            </p>
+            <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+              <table className="w-full text-sm tabular-nums">
+                <thead className="sticky top-0 bg-white">
+                  <tr className="text-left text-[11px] uppercase tracking-[0.06em] text-slate-500 border-b border-slate-200">
+                    <th className="py-2 pr-3">KOC</th>
+                    <th className="py-2 px-3">{T('Sản phẩm trong đơn', '订单商品')}</th>
+                    <th className="py-2 px-3">{T('Cửa hàng', '店铺')}</th>
+                    <th className="py-2 px-3 text-right">{T('Doanh thu', '销售额')}</th>
+                    <th className="py-2 pl-3">{T('Nhân viên đã mời KOC (sản phẩm khác)', '邀约该达人的员工（其他商品）')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {att.notInvited.slice(0, 200).map(u => (
+                    <tr key={`${u.creator}|${u.sku}|${u.storeId}`} className="border-b border-slate-100 last:border-0 align-top">
+                      <td className="py-2 pr-3 font-medium">@{u.creator}</td>
+                      <td className="py-2 px-3">
+                        {productName(u.productId)}
+                        <p className="text-[11px] text-slate-400 line-clamp-1">{skuTitles[u.sku] || u.sku}</p>
+                      </td>
+                      <td className="py-2 px-3 whitespace-nowrap">{storeName(u.storeId)}</td>
+                      <td className="py-2 px-3 text-right whitespace-nowrap">{formatCurrency(u.net)}</td>
+                      <td className="py-2 pl-3 text-xs text-slate-600">{u.staff.join(', ')}</td>
+                    </tr>
+                  ))}
+                  {att.notInvited.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-slate-500">{T('Không có.', '无。')}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           {/* Not decided */}
